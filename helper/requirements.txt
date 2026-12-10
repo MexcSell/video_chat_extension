@@ -1,0 +1,4 @@
+aiohttp>=3.9
+numpy
+# Reads what the speakers play: WASAPI loopback on Windows, the monitor source on Linux.
+soundcard>=0.4.4

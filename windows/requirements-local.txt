@@ -1,0 +1,5 @@
+# Processing on this computer. install-local.bat adds these to requirements.txt.
+faster-whisper==1.2.1
+# PyAV 19 removed metadata_errors, which faster-whisper 1.2.1 still uses.
+av>=11,<19
+kokoro-onnx==0.6.1

@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "Video Chat Assistant",
+  "version": "1.2.0",
+  "description": "Turns the other person's call audio into text, in this browser or on your assistant server, and shows a short reply to say.",
+  "minimum_chrome_version": "116",
+  "permissions": ["tabCapture", "offscreen", "storage", "scripting", "activeTab"],
+  "host_permissions": ["http://*/*", "https://*/*"],
+  "background": { "service_worker": "background.js" },
+  "action": { "default_title": "Video Chat Assistant", "default_popup": "popup.html" },
+  "content_scripts": [
+    { "matches": ["<all_urls>"], "js": ["panel-ui.js", "content.js"], "run_at": "document_idle" },
+    { "matches": ["<all_urls>"], "js": ["humantype.js", "typer.js"], "run_at": "document_idle", "all_frames": true, "match_about_blank": true }
+  ],
+  "content_security_policy": { "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" },
+  "cross_origin_embedder_policy": { "value": "require-corp" },
+  "cross_origin_opener_policy": { "value": "same-origin" },
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+}

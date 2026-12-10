@@ -1,0 +1,13 @@
+server/.venv/
+server/data/
+__pycache__/
+*.zip
+# Speech runtime and models. Download them with server/fetch_assets.py.
+extension/vendor/
+extension/models/
+tests/node_modules/
+tests/sample.wav
+tests/.cache/
+
+# Secrets: CLAUDE_CODE_OAUTH_TOKEN and other keys.
+.env

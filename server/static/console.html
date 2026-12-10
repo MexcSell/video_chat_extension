@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Video Chat Assistant</title>
+<meta name="viewport" content="width=device-width,initial-scale=1"><link rel="icon" type="image/png" href="/favicon.ico"><link rel="stylesheet" href="/console.css">
+<script src="/panel-ui.js" defer></script><script src="/console.js" defer></script></head>
+<body>
+<header><div class="wrap mast"><h1><img class="mark" src="/favicon.ico" alt=""> Video Chat Assistant</h1>
+<div class="identity" id="identity" hidden><span id="connection" class="status">Connecting</span><b id="who"></b><button id="logout">Sign out</button></div></div></header>
+<main class="wrap">
+<section id="auth" class="card auth" hidden><h2 id="authTitle">Sign in</h2>
+<form id="authForm"><label>Username<input id="username" required maxlength="64" autocomplete="username"></label>
+<label>Password<input type="password" id="password" required maxlength="256" autocomplete="current-password"></label>
+<button id="authSubmit" class="primary">Sign in</button></form>
+<button id="authSwitch" class="link">Create an account</button><p id="authMsg" role="status"></p></section>
+<div id="workspace" hidden>
+<div class="pagehead"><h2>Workspace</h2></div>
+<div class="layout"><aside>
+<section id="models" class="card" hidden><h3>Models</h3><p>These settings apply to every account.</p>
+<label>Speech model<select id="speech"></select></label>
+<div class="actions"><button id="load">Load model</button><button id="unload">Unload</button></div><small id="speechStatus"></small>
+<label>Send call audio every (ms)<input id="audioEvery" type="number" min="0" max="3000" step="100" inputmode="numeric"></label>
+<div class="actions"><button id="saveAudioEvery">Save</button></div><small>From 0 to 3000 ms. 0 sends the audio as soon as it is compressed. Applies to the service-device method from the next Start support.</small>
+<div id="voiceModels" hidden><hr><h4>Windows app</h4><p>Used when the Windows app processes on the service device.</p>
+<label>Speech → English text<select id="translate"></select></label>
+<div class="actions"><button id="loadTranslate">Load model</button><button id="unloadTranslate">Unload</button></div><small id="translateStatus"></small>
+<label>English text → English voice<select id="voice"><option value="kokoro-82m">Kokoro 82M · kokoro-82m</option></select></label>
+<div class="actions"><button id="loadVoice">Load model</button><button id="unloadVoice">Unload</button></div><small id="voiceStatus"></small>
+<label>Typing speed (keys per second)<input id="cps" type="number" min="0" max="30" step="1" inputmode="numeric"></label>
+<div class="actions"><button id="saveTyping">Save</button></div><small id="typingStatus" role="status">The Windows app and the extension's Typing follow this setting. From 0 to 30 keys per second; 0 puts the text in all at once.</small></div>
+<hr><label>LLM endpoint<input id="endpoint" type="url" spellcheck="false"></label><button id="saveEndpoint">Save endpoint</button>
+<label>LLM model<select id="llm"></select></label>
+<div class="actions"><button id="saveLlm">Save model</button><button id="listLlm">Refresh list</button></div><small id="modelMsg" role="status"></small></section>
+<section id="extension" class="card"><h3>Chrome extension</h3><p>Unzip the download and choose <b>Load unpacked</b> in Chrome’s extension developer mode.</p>
+<a class="button" id="downloadNone" href="/download/extension.zip?speech=none" download>No STT ↓</a>
+<a class="button" id="downloadSmall" href="/download/extension.zip?speech=small" download>Small STT ↓</a>
+<small id="downloadMsg">No STT: the service device turns speech into text. Small STT adds speech-to-text in the browser.</small></section>
+<section id="windows" class="card" hidden><h3>Windows app</h3><p>Turns your speech into English, then types it into the box you are in or speaks it with an English voice. Shown to administrators only.</p>
+<a class="button" id="downloadWindows" href="/download/windows.zip" download>Windows ↓</a>
+<small id="windowsMsg">Unzip it on Windows, run <b>install.bat</b>, then <b>start.bat</b>. Needs Python 3.10 to 3.13 from python.org.</small></section>
+<section id="profileCard" class="card"><h3>Your profile</h3><label for="profile">Facts to use in your answers</label><textarea id="profile" maxlength="20000" rows="5"></textarea><button id="saveProfile">Save profile</button><small id="profileMsg" role="status"></small></section>
+</aside><div class="right">
+<section id="qa" class="card qa"><div class="cardhead"><h3>Questions &amp; answers</h3><div class="stack"><button id="open">Open window ↗</button><button id="newCase" title="Start a new conversation">New</button></div></div>
+<div class="casebar"><label>Video chat case<select id="cases"></select></label><button id="deleteCase">Delete case</button></div>
+<div id="panel"></div><form class="ask" id="askForm"><input id="ask" aria-label="Question" placeholder="Type a question…" maxlength="20000" required><button class="primary">Ask</button></form>
+<small id="qaMsg" role="status"></small></section>
+<section id="learning" class="card"><div class="cardhead"><h3>Learning</h3></div>
+<p>Every answer is based on what is learned here. Only short notes are kept, never the files.</p>
+<ul id="lessons" class="lessons" aria-label="Learned"></ul>
+<form id="learnForm" class="learn">
+<textarea id="learnText" rows="3" maxlength="200000" aria-label="Material to learn" placeholder="Type or paste text, web addresses (one per line), or pictures. Drop files here."></textarea>
+<div id="learnFiles" class="chips"></div>
+<div class="learnbar"><label class="button attach">Add files<input type="file" id="learnFile" multiple hidden
+accept="image/*,video/*,audio/*,.pdf,.docx,.pptx,.xlsx,.odt,.odp,.ods,.txt,.md,.csv,.tsv,.json,.xml,.yaml,.yml,.html,.htm,.srt,.vtt,.mkv,.m4a,.opus"></label>
+<label class="pick">Analysis model<select id="learnModel"></select></label><button id="learn" class="primary">Learn</button></div></form>
+<small id="learnMsg" role="status"></small></section>
+<section id="admin" class="card" hidden><div class="cardhead"><h3>User management</h3></div><div class="tablewrap"><table><thead><tr><th>Username</th><th>Access</th><th>Sign-in</th><th>Connection</th><th>Extension</th><th></th></tr></thead><tbody id="users"></tbody></table></div><small id="userMsg" role="status"></small></section>
+</div></div></div>
+</main></body></html>

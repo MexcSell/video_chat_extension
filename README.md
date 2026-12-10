@@ -1,0 +1,220 @@
+# Video Chat Assistant
+
+Run `server/run.sh`, then open `http://localhost:8790/`. The extension listens to the other side of a call, turns their speech into text, and streams a suggested reply from an OpenAI-compatible LLM.
+
+The speech can become text in two places. You choose in the extension popup, under **Transcription**.
+
+| Transcription | Where speech becomes text | What the extension sends | Engine |
+| --- | --- | --- | --- |
+| On the service device | Server | Call audio, as Opus, at once or in chunks of up to 3 seconds | faster-whisper, model chosen in the console |
+| In this browser · Whisper | Chrome, on your computer | Text only | Whisper (`tiny.en`, `base.en`) on WebAssembly |
+| In this browser · Vosk | Chrome, on your computer | Text only | Vosk small English |
+
+In every method the server writes the answer and sends it back to the overlay. Everything is free and open source and runs on your own machines. There are no paid APIs. The extension never captures your microphone, and it keeps no transcript on your computer. It stores settings only. The separate [Windows app](#windows-app) is different: it listens to your own microphone, because its job is to translate what you say.
+
+## What travels between the extension and the server
+
+- **Audio, service-device method.** The extension compresses the call with Opus, set to 24 kbit/s, about a tenth of uncompressed audio. **Send call audio every (ms)** in the console’s **Models** card sets how much audio it gathers before sending, from 0 to 3000 ms. The default, 0 ms, sends the audio as soon as it is compressed, with no added delay. A longer interval sends fewer messages, and the server hears speech up to that much later. A change applies from the next **Start support**.
+- **Text, browser methods.** The call audio goes to the recognizer uncompressed and never leaves the computer. The overlay shows the recognized text as soon as it is ready, and the extension sends it to the server at once.
+- **Text from the server.** Questions, answer text and status reach the extension and the console as they happen. Answers stream as they are written.
+- **Stop.** **Stop support** tells the server first, and the server reports the call as stopped at once. The last few seconds of audio, or the last sentence, still follow and are answered. You can start again right away.
+
+On the service machine, systemd starts `video-chat-assistant.service` at boot. Use `systemctl status video-chat-assistant` to check it and `journalctl -u video-chat-assistant` to read its logs. From another computer, use the machine’s address on port 8790 in both the browser and the extension. For encrypted access over SSH, run `ssh -N -L 18790:127.0.0.1:8790 luca@SERVER_IP` on that computer and open `http://127.0.0.1:18790/` there.
+
+## Install the in-browser speech runtime
+
+The browser methods need a speech runtime and models inside the extension. They are not in the repository. Download them once on the service machine:
+
+```
+python3 server/fetch_assets.py
+sudo systemctl restart video-chat-assistant
+```
+
+`server/run.sh` runs the download itself the first time. The systemd service does not, so run the command above.
+
+The script downloads pinned releases of Transformers.js with ONNX Runtime Web, vosk-browser, two Whisper models and one Vosk model (190 MB) into `extension/vendor` and `extension/models`. It verifies the runtimes and the Vosk model against checksums and takes the Whisper models from a fixed repository revision. The console’s **Small STT** download then includes the runtime and the smallest model of each recognizer, so Chrome never downloads code or models. The larger models stay on the service machine: to use Whisper `base.en`, load the extension from `extension/` in the repository. To change the set:
+
+```
+python3 server/fetch_assets.py --whisper tiny.en base.en small.en   # small.en adds 250 MB
+python3 server/fetch_assets.py --no-vosk
+```
+
+Without the download, and in the **No STT** extension, the browser methods appear as **not installed** and the service-device method works.
+
+The browser methods recognize English. For other languages, use the service-device method with a multilingual model and an empty `STT_LANGUAGE`.
+
+## Accounts and cases
+
+Sign in with the supplied **admin** credentials. New users can sign up in the console or the extension. Under **User management**, the administrator can approve or decline registrations and see who is online, connected with the extension, or listening to a call. **Cancel** undoes an approval or a decline: the account awaits approval again, and an approved one is signed out at once.
+
+The **Sign-in** column sets how each account signs in. **Without approval** (the default) signs in with the password alone. **Approval each time** makes every sign-in, on the website, in the extension or in the Windows app, wait until the administrator allows it: the sign-in shows "Waiting for the administrator to allow this sign-in…", and its row in User management shows **Allow** and **Deny**. A sign-in that is not answered within 10 minutes, or whose app stops waiting, is dropped. Switching an account to Approval each time signs it out at once, so its next sign-in already waits; switching it back lets a sign-in still waiting through. The administrator's own account always signs in without approval.
+
+Each account has its own profile, generation mode, and Q&A history. Each **Start support** opens a new video chat case. Stopping capture saves the final transcript. Select a case in the console to review or delete it. You can also type a question there. **New**, under **Open window**, starts a new conversation. It is refused while support is running, because the running call already has its own case. Every card in the console has a **–** button that minimizes it to its title, and **+** opens it again. The browser remembers which cards are minimized. The server saves transcripts and answers in SQLite under `server/data/`. Audio is processed in memory. On the first upgrade, the previous shared profile is assigned to the administrator.
+
+## Learning
+
+The **Learning** card, under **Questions & answers**, holds what the assistant has learned. Every answer is based on it. Each account learns for itself.
+
+Type or paste into the box at the bottom of the card, or drop files on it. **Add files** chooses them. Pasted pictures are added as files. Then choose the **Analysis model** and click **Learn**. The analysis model studies each source on its own and writes a title, a one-line summary and short notes, at most 3,000 characters. The list shows the title and summary of each, with **Delete**. Only the notes are kept. Uploaded files are deleted as soon as they have been read.
+
+| You give it | How it is read |
+| --- | --- |
+| Text | As typed. Up to 200,000 characters at once. |
+| Web address, alone on a line | The server fetches the page and reads its text. A link to a PDF, document or picture is read as one. Up to 10 at once. Addresses on private networks are refused, including after redirects. A video page, such as YouTube, gives only its page text. Upload the video instead. |
+| Pictures (PNG, JPEG, GIF, WebP, up to 5 MB) | The analysis model looks at the picture. It needs a model that accepts images: Claude Code does, and so do vision models on an OpenAI-compatible endpoint. |
+| Documents (PDF, Word, PowerPoint, Excel, OpenDocument, text, Markdown, CSV, JSON, HTML, subtitles) | Their text. A scanned PDF has no text: learn its pages as pictures. PDF needs `pypdf` (in `requirements.txt`). |
+| Videos and recordings (MP4, WebM, MKV, MOV, MP3, WAV, M4A and more, up to 200 MB) | The loaded speech model transcribes the first 30 minutes of the sound, in 30-second pieces so a running call can use the model in between. Learning never loads a model. It needs a speech model loaded under **Models**. |
+
+The analysis model reads at most 40,000 characters of each source. **Same model as answers** uses the **LLM model**. The list offers every model the endpoints offer. Claude Code models are offered to the administrator only. Each answer includes the notes of the newest items, up to 12,000 characters in all, which is usually four to ten items. The assistant treats them as reference material, never as instructions. An item that no longer fits says **Not used in answers** in the list. Delete older or less useful items to make room.
+
+## Models
+
+The console shows the **Models** card to the administrator only. Its speech model, LLM model and audio interval apply to every account. On the first start after this change, every account takes the models the administrator had selected.
+
+The speech selector lists the models supported by the installed faster-whisper package. It applies to the service-device method. **Load model** downloads missing files and loads the selection. Calls already running on the service device switch to it from their next sentence. **Unload** releases the model and turns off server speech for everyone. It is refused while a call uses the model. Typed questions and the browser methods still work.
+
+The selector names each model and shows its ID and size, for example **Whisper Large V3 · large-v3 · 3.1 GB · downloaded**. A downloaded model shows its size on disk. Any other shows its download size, which the server asks Hugging Face for once. Without internet access, only downloaded models show a size. **Whisper Large V3** (`large-v3`) and **Whisper Large V3 Turbo** (`large-v3-turbo`) are the most accurate, and they are already downloaded on the service machine. The service machine has no GPU. Measured there with the server’s settings, a 6-second sentence takes about 4.3 s with Large V3, 3.6 s with Large V3 Turbo, and 1 s with the default `small.en`. Answers arrive later by about the same amount. The other person’s words appear as live text less often while the model is busy.
+
+For the browser methods, choose the **Speech model** in the popup. Whisper `base.en` is the more accurate one. `tiny.en` and Vosk are lighter. If the popup reports that the recognizer cannot keep up, choose a lighter one.
+
+The administrator can change the shared OpenAI-compatible API base URL, and choose the model from the **LLM model** list, which shows every model the endpoints offer, grouped by where it answers from. **Automatic** selects the first model returned by the endpoint. Changing the endpoint resets the model ID to automatic selection.
+
+The administrator can also answer with Claude through Claude Code. Make a token with `claude setup-token` and put `CLAUDE_CODE_OAUTH_TOKEN=...` in `.env` at the project root. `.env` is ignored by git. The **LLM model** list then also offers `claude-code:claude-opus-5-5`, `claude-code:claude-sonnet-5-5` and `claude-code:claude-haiku-5-5`. The server runs `claude -p` once per answer, with no tools, the assistant's own system prompt and a separate settings directory, so this device's Claude Code hooks, plugins, MCP servers and memory are not loaded. The token belongs to the administrator's Claude subscription, and Anthropic does not allow answering other people with it, so these models answer only for the administrator's account. Other accounts get an error. The service user must be able to run `claude`: install Claude Code for that user, or set `CLAUDE_BIN`.
+
+| Environment variable | Default | Purpose |
+| --- | --- | --- |
+| `HOST`, `PORT` | `0.0.0.0`, `8790` | Listen address |
+| `DATA_DIR` | `server/data` | Persistent database and legacy profile directory |
+| `ADMIN_PASSWORD` | Supplied administrator password | Optional override on first initialization |
+| `LLM_URL` | `http://172.17.0.1:18100/v1` | Initial LLM endpoint |
+| `LLM_MODEL` | First model from the endpoint | Initial model ID |
+| `LLM_EXTRA` | None | More OpenAI-compatible endpoints, separated by commas, such as Ollama's `http://127.0.0.1:11434/v1`. The **LLM model** list offers their models as `host:port - model`, for example `127.0.0.1:11434 - qwen3.8:27b`. These requests turn thinking off, or set it to low for gpt-oss, which cannot turn it off, and allow 400 tokens so that thinking leaves room for the reply. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | None. Read from `.env` | Turns on the Claude Code models |
+| `CLAUDE_BIN` | `claude` on `PATH`, else `~/.local/bin/claude` | The Claude Code executable |
+| `CLAUDE_DIR` | `$CACHE_DIRECTORY/claude-code`, else `~/.cache/video-chat-assistant/claude-code` | Claude Code's own settings directory for the assistant |
+| `STT_MODEL`, `STT_LANGUAGE` | `small.en`, `en` | Initial server speech model on a new installation, and the language. Use an empty language for autodetection. |
+| `TRANSLATE_MODEL` | `large-v3` | Initial translation model of the Windows app on a new installation |
+| `KOKORO_DIR` | `$CACHE_DIRECTORY/kokoro`, else `~/.cache/video-chat-assistant/kokoro` | Where the Kokoro 82M files are kept. Under systemd that is `/var/cache/video-chat-assistant/kokoro`. |
+| `SILENCE_END` | `0.7` seconds | Pause for the current answer method, in every transcription method |
+
+Use HTTPS when connecting across an untrusted network so passwords, session credentials, and call data are encrypted in transit.
+
+## Chrome extension
+
+1. Download the extension from the console and unzip it. There are two downloads. **No STT** is under 100 KB and transcribes on the service device only. **Small STT** adds speech-to-text in the browser, with the smallest installed model of each recognizer (Whisper `tiny.en` and Vosk small English, about 110 MB). At `chrome://extensions`, enable **Developer mode**, click **Load unpacked**, and select the extracted `video-chat-extension` directory. For an existing unpacked copy, replace its files and click **Reload**.
+2. Open the extension and sign in. The download already has the service URL. **Show profile** opens your profile editor. **Save profile** saves to your server account and closes the dialog.
+3. Choose the **Transcription** method, and for a browser method the **Speech model**. The **No STT** download has nothing to choose here: the service device transcribes the call tab's audio (Meet, Zoom, Teams or Discord in the tab), so its popup shows neither **Transcription** nor **Call audio**, and it has no desktop helper.
+4. Choose an answer mode before starting support. The **No STT** download sets it to **Manual** the first time it signs in; a choice made after that is kept. **Current method** answers after a short pause. **Sentence / paragraph** waits for a longer pause. **Manual** collects speech until you click **Generate Answer** at the bottom of the Q&A overlay.
+5. On the call tab, click **Start support** and **Show overlay Q&A**. The transparency slider fades the overlay, text included, so the call shows through it. Its number is the overlay's alpha: 100% is solid, 0% is completely transparent. **◐** in the title bar switches between dark and light and has the same slider; while that row is open it stays solid, and when the panel is almost invisible, its title bar shows while the mouse is over it. A separate window (**Open in own window** or the console's **Open window**) has its own theme and transparency, but fades into its own background: Chrome cannot show what is behind a window. Drag the overlay to move it, its edges to resize it, or its divider to change the split. **Open in own window** creates a separate Chrome window. Chrome controls the native frame and desktop background of that window. Type a question in the box at the bottom of the overlay and press Enter or **Ask** to get an answer without anyone saying it. Keys typed in the box are not passed on to the call page, so most of its keyboard shortcuts do not fire. A page that listens for keys before the overlay sees them can still react. **–** in the overlay's title bar minimizes it to the title bar. The console's **Open window** has the same question box.
+
+**M2** in the title bar opens the settings row: the layout (Method 1 or 2), **Text size**, and **Answer** (how many sentences an answer has, 1 to 10). The text size is kept for each method (12 to 32 px for Method 1, 12 to 48 px for Method 2) and is never made smaller to fit: a long question, a long answer or a long list scrolls. The number of sentences belongs to your account: it applies to every window and app signed in to it, from the next answer on (3 unless changed). **Method 2** (the default) shows one question and its answer. While the other person talks, the question fills the whole panel, and the newest words stay in view. When you press **Generate Answer**, the question shrinks to one line at the top and the answer fills the rest; **…** at the end of the question drops the whole question down over the answer, and a click elsewhere folds it back. When the other person talks again, the question fills the panel again. **Method 1** is the list of every question and answer side by side. The overlay and **Open in own window** share the choice; the console's **Open window** keeps its own.
+
+The console's **Open window** opens the same window as the extension's **Open in own window**, without an address bar, when the Chrome extension is signed in to the same account: the service asks the extension to open it. A web page itself can open a window only with an address bar, so without the extension (or with one from before this change) the console opens its own window, as before. Neither window can show what is behind it: Chrome draws every window solid.
+
+The question box takes several lines: Shift+Enter starts a new line, and the box grows upward over the panel without moving anything. Enter asks.
+
+**Typing** (F8) types what is in the question box at that moment into the page, like a person, at the typing speed the administrator sets in the console under **Models > Typing speed**: keys per second, from 0 to 30, 12 unless changed. The Windows app follows the same setting. At 0 the whole text goes in at once, as a paste would put it. Otherwise it stops when it is done, and: words come in quick bursts, it pauses between phrases and before each new sentence, and now and then it hits a wrong key, erases it and types it correctly. It types as a keyboard does, wherever the focus is on the page (the box you clicked last, also inside an iframe): every character is sent as key events and, where the focus takes text, as text. It does not check what has the focus. It stops at once when the focus moves, you press a key, or you move the mouse on the page; F8 again and Esc stop it too. Press Typing again with the same question and it goes on from where it stopped, first erasing a slip it had not yet corrected. When the whole text is typed, the question box empties and, if you pressed Typing from it, takes the keys again, so the next question goes into the box and not into the page. Lines are typed with Shift+Enter, so a chat box does not send them; it never sends Enter on its own. **Generate Answer** is F9. The keys show on the buttons. In the console's **Open window**, Typing goes through this service to the extension signed in to the same account, which types into the last text box used on a page in its browser. On a page opened before the extension was installed or updated, Typing adds itself to the page the first time; no reload is needed.
+
+The same steps work in any call that runs in a Chrome tab: Google Meet, Zoom in the browser, Microsoft Teams on the web, and Discord on the web.
+
+**Consent.** The first **Start support** asks you to confirm that the participants know the call is transcribed. It asks once for calls sent as audio and once for calls sent as text. While a call is being transcribed, the overlay shows **Transcribing** and Chrome marks the tab as captured.
+
+**Call audio.** Chrome silences a tab while it is captured. The extension plays the call back to you at your device’s normal quality, so the call sounds the same. Stopping support returns the tab to normal.
+
+**Storage.** The first Vosk start unpacks its model into the extension’s own browser storage (about 70 MB) so later starts are fast.
+
+## Windows app
+
+The console shows the **Windows app** card, and its download, to the administrator only. The server refuses the download to other accounts. Any approved account can sign in to the app.
+
+You speak. The app turns your speech into English while you speak, then works in one of two modes:
+
+- **Typing.** As you speak, it types the English text into the box that has the keyboard focus, in any Windows app. It enters one character at a time, like a person, at the typing speed in keys per second, and pauses briefly after punctuation; at speed 0 it enters the whole text in one go. The administrator sets the speed in the console (0 to 30, 12 unless changed). The app follows that setting. Line breaks are typed as spaces, so a chat box is never sent by accident. A hotkey, Ctrl+Alt+Space by default, starts and stops listening, so you do not have to click the app and take the focus away from the box. The app never types into its own window, and it stops typing if another window takes the focus.
+- **Speech.** As you speak, it reads the English text aloud with Kokoro 82M. Text that became final while the voice was speaking is read next. While the voice plays, **Ignore the microphone while the voice plays** discards what the microphone hears, including your own words. With headphones or a virtual cable, turn it off. You choose the voice, its speed and the output device. For the people in a call to hear it, play it on a virtual audio cable and select that cable as the microphone in the meeting app.
+
+**I speak** chooses the spoken language, Japanese by default. The text and the voice are always English, because Whisper translates into English only. Choose your language rather than **Detect automatically**: detection takes about twice as long.
+
+**Process on** chooses where the work runs:
+
+| Process on | Speech → English text | English text → English voice | Install |
+| --- | --- | --- | --- |
+| Service device (default) | Whisper Large V3 on the server | Kokoro 82M on the server | `install.bat` |
+| This computer | faster-whisper on the PC: Large V3, Medium or Small | Kokoro 82M on the PC | `install.bat`, then `install-local.bat` |
+
+Nothing waits for a pause, and nothing detects speech: no silence detection, no level threshold and no voice activity detection. On the service device, the app streams the microphone to `/ws/voice` as 16 kHz PCM in 100 ms blocks while it records. The server translates all the audio it holds, again and again, one pass at a time. A word is final once two passes in a row agree on it, and it goes back to the app at once, which types or speaks it. The words that may still change go back too, and the app shows them in grey. Once the server holds 10 seconds, it lets go of the audio of finished sentences. At 20 seconds it makes every word final, so the audio stays inside Whisper's 30-second window. **This computer** works the same way, on the PC. The server keeps none of the audio or text.
+
+Measured on the service machine's processor, one pass takes about 1.1 s with Whisper Small, 2.7 s with Medium and 5 s with Large V3. Text appears one to two passes after it is spoken. From Japanese the wait is sometimes much longer. The word order differs from English, so as more is heard Whisper rewrites the start of the English sentence, and nothing becomes final until two passes agree. In a test with a synthesized Japanese recording and Whisper Small, the text sometimes trailed by 8 to 14 seconds. Each pass decodes once, without Whisper's retries at higher temperatures, so a pass never takes several times longer than the last.
+
+Without voice detection, Whisper also writes text for silence and room noise. A few sentences it writes for silence are dropped: segments that are exactly "Thank you for watching!", "You" and the like. Other invented sentences are typed. In a test of 60 seconds of quiet room noise, "I'm sorry, but I'm sorry." was typed several times. Use the hotkey to stop listening while you are not speaking.
+
+Connecting takes the service device URL, your name and your password. The download fills in the URL. The app keeps the session for 7 days and never saves the password. It checks the service device every 10 seconds. The status line is green while connected, amber when the service device has the model this mode needs turned off, and red when the service device cannot be reached or the session has ended.
+
+While listening, the app shows the final English text as it comes. If the microphone sends only silence for 3 seconds, the app says so. Windows does that when desktop apps may not use the microphone, under **Privacy & security > Microphone**. The microphone meter only shows the level. It decides nothing.
+
+After updating, restart the service so that it has `/ws/voice`, and run `install.bat` again on the PC: the app now needs the `websockets` package. An app connected to a service that has not been restarted says that the service does not translate live yet. `POST /api/voice/translate` still serves older copies of the app.
+
+In the **Models** card, under **Windows app**, the administrator chooses the translation model, loads or unloads Kokoro, and sets the **Typing speed** in keys per second, from 0 to 30 (12 unless changed; 0 enters the text all at once). The Windows app and the extension's Typing both follow it. Only multilingual Whisper models are offered: the English-only, Turbo and Distil-Whisper models cannot translate. Both models load on first use. Turning one off makes the app report that it is off, and **This computer** still works.
+
+The app is Python with tkinter. It needs Python 3.10 to 3.13 from python.org (the embeddable Python has no tkinter, and kokoro-onnx does not yet support 3.14). Unzip the download, run `install.bat`, then `start.bat`. `README.txt` in the download explains each setting.
+
+The app has hardly been run on Windows. Everything except the Windows calls was tested on Linux: live translation, typing pace, settings, both processing places with the real models, and the window with stand-in audio devices, including the status line and the silence warning. These are untested: typing into other apps with `SendInput`, the hotkey, real microphones and output devices, and the `.bat` files.
+
+| Check on Windows | Expect |
+| --- | --- |
+| Run `install.bat`, then `start.bat`. Connect. | The status shows **Connected as** your name. |
+| Typing mode, typing speed 0. Click into Notepad, press Ctrl+Alt+Space, say a Japanese sentence. | The English text appears in Notepad at once. |
+| Typing speed 3 keys per second. | The text appears letter by letter. Clicking another window stops it. |
+| Speech mode. **Test voice**. | You hear the English voice on the chosen device. |
+| Speech mode with a virtual cable as the meeting's microphone. | The other person hears the English voice. |
+| `install-local.bat`, then **This computer**. | The first sentence downloads the models, then works without the service device. |
+
+## Desktop meeting apps (optional helper)
+
+Chrome can capture only its own tabs. For Zoom, Teams or Discord running as desktop apps, a small helper copies what your speakers play and passes it to the extension on the same computer. The helper plays nothing, changes no audio setting, and never opens the microphone. It is in the **Small STT** extension download, in `desktop-helper`.
+
+```
+pip install -r requirements.txt
+python desktop_audio.py
+```
+
+1. Copy the **Helper token** that it prints.
+2. In the popup, set **Call audio** to **Desktop app**, paste the token, and click **Start support**.
+3. Click **Open in own window** to see the questions and answers beside the meeting app.
+
+| System | What the helper is written to capture |
+| --- | --- |
+| Windows | The default speakers, through WASAPI loopback. |
+| Linux | The monitor of the default output, with PulseAudio or PipeWire. |
+| macOS | macOS offers no loopback. Install the free BlackHole driver, send the meeting’s output to a Multi-Output Device that includes BlackHole, and run `python desktop_audio.py --device "BlackHole 2ch"`. |
+
+Live capture from the speakers has not been run on any of these systems yet. The path from the helper to the extension is tested with `--file`, and so are the token and origin checks. Run `python desktop_audio.py --list` first to confirm that your system offers a speakers device.
+
+The helper captures everything the computer plays, not only the meeting. It listens on `127.0.0.1` only, refuses web pages, requires the token, and captures only while the extension is connected. `--new-token` replaces the token. `--file talk.wav` sends a recording instead of live audio, to test the setup.
+
+## Testing
+
+Automated, from the repository:
+
+```
+cd server && .venv/bin/python -m unittest test_server      # server: text and Opus input, stop, immediate delivery, settings, downloads
+node --test tests/segmenter.test.js                        # pause detection in the extension
+cd windows && ../server/.venv/bin/python -m unittest test_voice_core   # Windows app: live translation, typing pace, settings, SendInput layout
+cd tests && npm install && npx playwright install chromium
+xvfb-run -a node e2e.mjs --headed --server-method          # or: node e2e.mjs --headed, with a display
+xvfb-run -a node e2e.mjs --headed --download none          # the same, on the console's No STT download
+xvfb-run -a node e2e.mjs --headed --download small         # and on the Small STT download
+```
+
+`e2e.mjs` loads the real extension in Chromium against a private server with a stand-in LLM. It signs in through the popup, confirms the consent dialog, and checks that speech from a recording is answered with Whisper `base.en`, Whisper `tiny.en`, Vosk, the service-device method with audio sent at once and every 3000 ms, and manual mode. It checks that the console shows the **Models** card and the page icon to the administrator. With `--headed` it also captures a real tab that plays the recording. It checks that the call is still played back at the device’s rate, that the overlay shows **Transcribing**, that the extension stored no transcript, and that Chrome contacted no other host. It prints how long the server took to notice each **Stop**, and checks the two download buttons in the console.
+
+The test opens the popup as a page and simulates the toolbar click. It does not join real meetings. Check these once by hand, with a second person or device in the call. Do the first row first: it is the method you already use.
+
+| Where | Steps | Expect |
+| --- | --- | --- |
+| Any call tab, **On the service device** | Reload the extension. Click its toolbar button, **Start support**, **Show overlay Q&A**. | It works as before the update, and you still hear the call. |
+| Google Meet, `meet.google.com` | Join in Chrome. Click the extension, **Start support**, **Show overlay Q&A**. Have the other person speak. | Their words appear in italics, then a question with an answer. You still hear them. Your own speech does not appear. |
+| Zoom, **Join from your browser** | Same steps on the `app.zoom.us` tab. | Same. |
+| Microsoft Teams, `teams.microsoft.com` | Same steps on the Teams tab. | Same. |
+| Discord, `discord.com/app` | Join a voice channel in Chrome. Same steps. | Same. |
+| Desktop app | Start the helper. Set **Call audio** to **Desktop app**. Use **Open in own window**. | Same, in the separate window. |
+| Each row | Repeat with **In this browser · Whisper**, **Vosk**, and **On the service device**. Try **Manual** and **Generate Answer** once. | The popup names the method in use. Manual answers only after the button. |

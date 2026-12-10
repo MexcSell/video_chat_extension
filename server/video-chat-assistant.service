@@ -1,0 +1,24 @@
+[Unit]
+Description=Video Chat Assistant
+After=network.target
+
+[Service]
+Type=exec
+User=luca
+WorkingDirectory=/home/luca/video_chat_extension/server
+ExecStart=/home/luca/video_chat_extension/server/.venv/bin/python -u server.py
+Environment=HOST=0.0.0.0 PORT=8790
+Environment=HF_HOME=/var/cache/video-chat-assistant/huggingface
+CacheDirectory=video-chat-assistant
+CacheDirectoryMode=0700
+Restart=on-failure
+RestartSec=3s
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/home/luca/video_chat_extension/server/data
+
+[Install]
+WantedBy=multi-user.target

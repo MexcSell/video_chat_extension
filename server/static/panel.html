@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en" data-vca-panel><head><meta charset="utf-8"><title>Questions &amp; Answers</title><link rel="icon" type="image/png" href="/favicon.ico">
+<style>html,body{margin:0;height:100%;background:#0b0d12;overflow:hidden}</style></head>
+<body><script src="/panel-ui.js"></script><script>
+const host = document.body.appendChild(document.createElement("div"));
+const request = async (url, method, data) => {
+  const r = await fetch(url, {method, headers: {"Content-Type":"application/json"}, body: JSON.stringify(data)});
+  return r.json();
+};
+const panel = VCPanel.create({
+  root: host.attachShadow({mode: "open"}), mode: "window", theme: localStorage.theme,
+  opacity: localStorage.opacity ?? 1,   // 1 solid, 0 completely transparent.
+  method: +localStorage.method || 2,
+  textSize: (() => { try { return JSON.parse(localStorage.textSize || "null"); } catch { return null; } })(),
+  split: +localStorage.split || 50,
+  onChange: p => {
+    if (p.split) localStorage.split = p.split;
+    if (p.theme) localStorage.theme = p.theme;
+    if (p.method) localStorage.method = p.method;
+    if (p.textSize) localStorage.textSize = JSON.stringify(p.textSize);
+    if (p.opacity != null) localStorage.opacity = p.opacity;
+  },
+  // Typing goes through this service to the browser extension signed in to the same account, which
+  // types it into the text box last used on a page. The end of the run comes back as typing_done.
+  onType: async text => {
+    if (text == null) return request("/api/type", "POST", {stop: true});
+    const r = await request("/api/type", "POST", {text});
+    return r.error ? r : {started: true, run: r.run};
+  },
+  onClear: id => request("/api/cases/" + id, "DELETE"),
+  onGenerate: case_id => request("/api/generate", "POST", {case_id}),
+  onAsk: (text, case_id) => request("/api/ask", "POST", {text, case_id}),
+  onSentences: sentences => request("/api/sentences", "PUT", {sentences}),
+  beginMove: async () => { let x = 0, y = 0; return (dx, dy) => { window.moveBy(dx-x,dy-y); x=dx; y=dy; }; },
+});
+function connect() {
+  const ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws/events");
+  ws.onmessage = e => panel.handle(JSON.parse(e.data));
+  ws.onclose = async () => {
+    panel.handle({type:"state", items:[]});
+    try { if ((await fetch("/api/me")).status === 401) { location.replace("/"); return; } } catch {}
+    setTimeout(connect,1500);
+  };
+}
+connect();
+</script></body></html>

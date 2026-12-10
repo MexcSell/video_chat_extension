@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Video Chat Assistant</title><link rel="stylesheet" href="popup.css"></head>
+<body>
+  <h1>Video Chat Assistant <span id="dot" class="dot" title="Connection status"></span></h1>
+  <form id="signForm"><label>Server URL<input id="url" type="url" required spellcheck="false" placeholder="http://localhost:8790"></label>
+  <label>Username<input id="username" required autocomplete="username" maxlength="64"></label>
+  <label>Password<input id="password" type="password" required autocomplete="current-password" maxlength="256"></label>
+  <div class="row"><button class="primary" type="submit">Sign in</button><button type="submit" value="signup">Sign up</button></div></form>
+  <div class="row account" id="account" hidden><strong id="who"></strong><button id="disconnect">Sign out</button></div>
+  <div id="msg" class="msg" role="status"></div>
+  <div id="controls" hidden>
+    <button id="profile">Show profile</button>
+    <label id="sttRow">Transcription<select id="stt"><option value="server">On the service device · sends audio</option><option value="whisper">In this browser · Whisper · sends text</option><option value="vosk">In this browser · Vosk · sends text</option></select></label>
+    <label id="modelRow" hidden>Speech model<select id="model"></select></label>
+    <label id="sourceRow">Call audio<select id="source"><option value="tab">This tab · Meet, Zoom, Teams, Discord</option><option value="helper">Desktop app · needs the helper</option></select></label>
+    <label id="helperRow" hidden>Helper token<input id="helperToken" type="password" spellcheck="false" autocomplete="off" maxlength="128" placeholder="Printed by desktop_audio.py"></label>
+    <label>Answer generation<select id="mode"><option value="current">Current method · short pause</option><option value="paragraph">Sentence / paragraph · longer pause</option><option value="manual">Manual · Generate Answer button</option></select></label>
+    <button id="start" class="primary">Start support</button>
+    <button id="overlay">Show overlay Q&amp;A</button><button id="popout">Open in own window</button>
+    <label title="100%: solid. 0%: completely transparent.">Overlay transparency <span id="opv">85%</span><input id="opacity" type="range" min="0" max="100" value="85"></label>
+  </div>
+  <dialog id="profileDialog"><form id="profileForm"><h2>Your profile</h2><label for="profileText">Facts to use in your answers</label>
+    <textarea id="profileText" maxlength="20000" rows="8"></textarea><div id="profileMsg" role="status"></div>
+    <div class="row"><button type="button" id="cancelProfile">Cancel</button><button class="primary" id="saveProfile">Save profile</button></div></form></dialog>
+  <dialog id="consentDialog"><form id="consentForm" method="dialog"><h2>Before you start</h2>
+    <p id="consentWhat"></p>
+    <p>Your microphone is not captured. The extension keeps no transcript on this computer. The service device saves the questions and answers in your account.</p>
+    <p>Many places require everyone’s consent before a conversation is transcribed. Tell the other participants.</p>
+    <label class="check"><input type="checkbox" id="consentBox" required> The participants know, and I have the consent that applies to this call.</label>
+    <div class="row"><button type="button" id="cancelConsent">Cancel</button><button class="primary" value="agree">Agree and start</button></div></form></dialog>
+  <script src="popup.js"></script>
+</body></html>

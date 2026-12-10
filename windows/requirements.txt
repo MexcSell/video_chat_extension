@@ -1,0 +1,4 @@
+# Processing on the service device. install.bat installs these.
+numpy>=1.26
+sounddevice>=0.4.6
+websockets>=13  # Streams the microphone to the service device while you speak.

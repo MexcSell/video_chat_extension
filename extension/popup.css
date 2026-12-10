@@ -1,0 +1,28 @@
+body{width:320px;margin:0;padding:14px;font:13px system-ui,sans-serif;color:#1d2433;display:flex;flex-direction:column;gap:8px}
+h1{font-size:15px;margin:0 0 4px;display:flex;align-items:center;gap:8px}
+label{font-size:12px;color:#5b667a;margin-top:4px;display:block}
+.row{display:flex;gap:6px}
+input[type=text],#url{flex:1;min-width:0;padding:6px 8px;border:1px solid #c4ccd9;border-radius:6px;font:inherit}
+button{padding:7px 10px;border:1px solid #c4ccd9;border-radius:6px;background:#f4f6fa;font:inherit;cursor:pointer}
+button:hover:not(:disabled){background:#e8edf5}
+button:disabled{opacity:.5;cursor:default}
+button.primary{background:#2563eb;border-color:#2563eb;color:#fff;font-weight:600;padding:9px}
+button.primary:hover:not(:disabled){background:#1d4fd8}
+button.primary.on{background:#dc2626;border-color:#dc2626}
+input[type=range]{width:100%}
+.dot{width:10px;height:10px;border-radius:50%;background:#b8c0cc;display:inline-block}
+.dot.ok{background:#22c55e}.dot.live{background:#ef4444;animation:p 1.2s infinite}
+.msg{min-height:16px;font-size:12px;color:#5b667a}.msg.err{color:#c0262d}
+@keyframes p{50%{opacity:.35}}
+[hidden]{display:none!important}
+body{font-family:"DM Sans",system-ui,sans-serif;color:#1b3027}
+form,#controls{display:grid;gap:8px}
+input:not([type=range]),select,textarea{width:100%;box-sizing:border-box;margin-top:3px;border:1px solid #bdc9bf;border-radius:6px;padding:7px 8px;font:inherit;font-size:13px;color:inherit}
+button.primary{background:#206349;border-color:#206349}button.primary:hover:not(:disabled){background:#184e39}
+.account{align-items:center;justify-content:space-between}
+dialog{width:calc(100% - 28px);max-width:370px;box-sizing:border-box;border:1px solid #b3c5b5;border-radius:10px;color:inherit;padding:14px}
+dialog::backdrop{background:rgba(18,45,32,.35)}dialog h2{margin:0;font-size:17px}dialog textarea{resize:vertical}dialog .row{justify-content:flex-end}
+#profileMsg{color:#a6372a;font-size:12px}
+dialog p{margin:8px 0;font-size:12.5px;line-height:1.4}
+.check{display:flex;gap:8px;align-items:flex-start;color:inherit;font-size:12.5px;margin:10px 0}
+.check input{width:auto;margin:2px 0 0;flex:none}

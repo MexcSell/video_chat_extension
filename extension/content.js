@@ -1,0 +1,63 @@
+// Injects the see-through overlay panel into the page (inside a shadow root).
+(() => {
+  // Once per page. A copy left from before the extension was updated no longer works: replace it.
+  if (window.__vcAssistant?.alive?.()) return;
+  window.__vcAssistant = { alive: () => { try { return !!chrome.runtime?.id; } catch { return false; } } };
+
+  let host = null, panel = null;
+  const store = {
+    get: (k) => chrome.storage.local.get(k).catch(() => ({})),
+    set: (o) => chrome.storage.local.set(o).catch(() => {}),
+  };
+  const toBg = (msg) => chrome.runtime.sendMessage({ to: "bg", ...msg }).catch(() => {});
+
+  async function show() {
+    if (host) return;
+    const s = await store.get(["opacity", "overlayRect", "overlaySplit", "theme", "method", "textSize"]);
+    host = document.createElement("div");
+    host.style.cssText = "all:initial;position:fixed;z-index:2147483647;top:0;left:0;width:0;height:0";
+    document.documentElement.appendChild(host);
+    window.__vcaHost = host;   // typer.js: the overlay is not a text box of the page.
+    const root = host.attachShadow({ mode: "closed" });
+    panel = VCPanel.create({
+      root, mode: "overlay",
+      opacity: s.opacity ?? 0.85, rect: s.overlayRect, split: s.overlaySplit, theme: s.theme, method: s.method ?? 2, textSize: s.textSize,
+      onChange: (p) => store.set({ ...(p.rect && { overlayRect: p.rect }), ...(p.split && { overlaySplit: p.split }),
+        ...(p.theme && { theme: p.theme }), ...(p.method && { method: p.method }), ...(p.textSize && { textSize: p.textSize }), ...(p.opacity != null && { opacity: p.opacity }) }),
+      onClose: hide,
+      onPopout: () => toBg({ type: "popout" }),
+      onClear: case_id => toBg({ type: "offscreen", cmd: { type: "clear", case_id } }),
+      onGenerate: case_id => toBg({ type: "offscreen", cmd: { type: "generate", case_id } }),
+      onAsk: (text, case_id) => toBg({ type: "offscreen", cmd: { type: "ask", text, case_id } }),
+      onSentences: sentences => toBg({ type: "offscreen", cmd: { type: "sentences", sentences } }),
+      onType: text => toBg(text == null ? { type: "type-stop" } : { type: "type", text }),
+      onDraft: text => toBg({ type: "draft", text }),
+    });
+    // For typer.js (and tests), in this extension's own world only; the page cannot see it.
+    window.__vcaOverlay = { generate: () => panel?.generate(), typeNow: () => panel?.typeNow(), status: t => panel?.status(t), panel: () => panel };
+    await toBg({ type: "overlay-open" });   // registers this tab and asks for the current Q&A list
+  }
+
+  function hide() {
+    panel?.destroy(); host?.remove(); panel = host = null;
+    window.__vcaOverlay = window.__vcaHost = null;
+    toBg({ type: "overlay-close" });
+  }
+
+  chrome.runtime.onMessage.addListener((msg, _s, reply) => {
+    if (msg.to !== "content") return;
+    if (msg.ev) panel?.handle(msg.ev);
+    else if (msg.type === "overlay") {
+      const want = msg.show === undefined ? !host : msg.show;
+      (want ? show() : Promise.resolve(hide())).then(() => reply({ shown: !!host }));
+      return true;
+    } else if (msg.type === "overlay-state") reply({ shown: !!host });
+  });
+
+  chrome.storage.onChanged.addListener((ch) => {
+    if (ch.opacity && panel) panel.setOpacity(ch.opacity.newValue);
+    if (ch.theme && panel) panel.setTheme(ch.theme.newValue);
+    if (ch.method && panel) panel.setMethod(ch.method.newValue ?? 2);
+    if (ch.textSize && panel) panel.setTextSize(ch.textSize.newValue);
+  });
+})();

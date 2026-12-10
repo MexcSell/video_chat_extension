@@ -1,0 +1,9 @@
+faster-whisper==1.2.1
+# PyAV 19 removed metadata_errors, which faster-whisper 1.2.1 still uses.
+av==18.1.0
+aiohttp>=3.9
+numpy
+# Kokoro 82M, the English voice of the Windows app. Its model files download on first use.
+kokoro-onnx==0.6.1
+# Reads PDF files for Learning. Without it, learning a PDF reports that pypdf is missing.
+pypdf>=4
