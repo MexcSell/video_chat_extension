@@ -24,6 +24,7 @@ else:
 DEFAULT_DEVICE = "System default"
 TEST_SENTENCE = "Hello. This is how your English voice sounds."
 CHECK_EVERY = 10  # Seconds between checks that the service device is reachable and the session is valid.
+MAX_SENTENCES = 30  # The most sentences an answer can have. The service device checks the same (SENTENCES).
 GREEN, AMBER, RED, GREY = "#206349", "#9a6200", "#a6372a", "#5b6b62"
 
 
@@ -78,6 +79,7 @@ class App:
         self.level, self.listening_since, self.mic_warned = Level(), 0.0, False
         self.writing = False  # The log's last line is English text that the next piece continues.
         self.username, self.wake, self.closing = "", threading.Event(), threading.Event()
+        self._sentences = 3  # Answer length for this account, kept on the service device. Shared with the extension.
         self.vars = {}
         self.build()
         self.bind_hotkey()
@@ -149,6 +151,18 @@ class App:
         self.microphone.set(self.settings["microphone"] or DEFAULT_DEVICE)
         self.microphone.bind("<<ComboboxSelected>>", lambda _: self.set("microphone", self.device(self.microphone)))
 
+        box = ttk.LabelFrame(frame, text="Answers", padding=8)
+        box.grid(sticky="ew", pady=(8, 0))
+        box.columnconfigure(1, weight=1)
+        ttk.Label(box, text="Answer length").grid(row=0, column=0, sticky="w")
+        self.sentences = ttk.Combobox(box, state="readonly", width=14,
+                                      values=[f"{n} sentence" + ("" if n == 1 else "s") for n in range(1, MAX_SENTENCES + 1)])
+        self.sentences.grid(row=0, column=1, sticky="w", pady=2)
+        self.sentences.bind("<<ComboboxSelected>>", lambda _: self.set_sentences(self.sentences.current() + 1))
+        self.show_sentences(self._sentences)
+        ttk.Label(box, text="How many sentences an answer has. The same setting as the extension popup and the web console.",
+                  foreground=GREY).grid(row=1, column=1, sticky="w")
+
         box = self.typing_box = ttk.LabelFrame(frame, text="Typing", padding=8)
         box.grid(sticky="ew", pady=(8, 0))
         ttk.Label(box, text="Enter text").grid(row=0, column=0, sticky="w")
@@ -207,6 +221,30 @@ class App:
         self.settings[key] = value
         self.save()
 
+    def show_sentences(self, n):
+        """Reflect the account's answer length (kept on the service device) in the selector. UI thread only."""
+        if isinstance(n, int) and 1 <= n <= MAX_SENTENCES:
+            self._sentences = n
+        self.sentences.set(f"{self._sentences} sentence" + ("" if self._sentences == 1 else "s"))
+
+    def set_sentences(self, n):
+        """The user picked an answer length: save it to the account so every window matches. UI thread only."""
+        if n == self._sentences:
+            return
+        if not self.client.token:
+            self.log("Connect to the service device to change the answer length.", "error")
+            self.show_sentences(self._sentences)
+            return
+        def work():
+            try:
+                self.client.json("PUT", "/api/sentences", {"sentences": n})
+                self.notify("sentences", n)
+                self.notify("log", f"Answer length set to {n} sentence" + ("" if n == 1 else "s") + ".")
+            except ServiceError as err:
+                self.notify("status", f"Could not set the answer length: {err}", RED)
+                self.notify("sentences", self._sentences)  # Put the selector back to the saved value.
+        self.background(work)
+
     def changed(self, key):
         try:
             value = self.vars[key].get()
@@ -261,6 +299,8 @@ class App:
                     self.show_status(*args)
                 elif kind == "service":
                     self.service_checked(*args)
+                elif kind == "sentences":
+                    self.show_sentences(args[0])
                 elif kind == "signed_in":
                     self.password.delete(0, "end")
                 elif kind == "toggle":
@@ -308,6 +348,8 @@ class App:
     def service_checked(self, user, options):
         """The service device answered. Show it, and take the typing settings it sets for this app."""
         self.username = user["username"]
+        if isinstance(user.get("sentences"), int):
+            self.show_sentences(user["sentences"])  # Keep in step with changes made in the extension or console.
         problems = []
         if self.settings["where"] == "server":
             if not options.get("translate"):

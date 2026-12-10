@@ -1,4 +1,14 @@
 <!doctype html>
 <html><head><meta charset="utf-8"><title>Assistant</title>
-<style>html,body{margin:0;height:100%;background:#0b0d12;overflow:hidden}</style></head>
-<body><script src="panel-ui.js"></script><script src="panel.js"></script></body></html>
+<style>
+html,body{margin:0;height:100%;background:#0b0d12;overflow:hidden}
+body{display:flex;flex-direction:column}
+details{padding:5px 12px;background:#202838;color:#e9edf5;font:12px/1.5 system-ui,sans-serif}
+summary{cursor:pointer}details p{margin:5px 0}code{user-select:all}
+body>div{position:relative;flex:1;min-height:0}
+</style></head>
+<body><details>
+  <summary>Using a Chrome window. Set up desktop transparency</summary>
+  <p>On this computer, open a terminal in the extension download’s <b>window-helper</b> folder and run <code id="install"></code>.</p>
+  <p>Then click <b>Open in own window</b> again. The desktop window uses the same transparency slider.</p>
+</details><script src="panel-ui.js"></script><script src="panel.js"></script></body></html>

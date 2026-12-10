@@ -10,10 +10,21 @@
 //            sent to the server at once.
 // Neither captures the microphone, and no transcript is written to extension storage.
 // Text from the server arrives as it happens.
-let serverUrl = "", token = "", username = "", mode = "current";
+const LOGIN_RETRY_MIN = 2000, LOGIN_RETRY_MAX = 30000;   // Milliseconds. Back-off between sign-in retries when the server cannot be reached.
+const LOGIN_WAIT_EVERY = 2000;   // Milliseconds between asks while the administrator has not answered a sign-in yet.
+let serverUrl = "", token = "", opName = "", mode = "current";
+// The packaged build (an operator's, or one a website account downloaded for itself) signs in by itself.
+// loginState is "ok" once signed in, "unprovisioned" when the build carries no name/token, "revoked" when the
+// server refuses them (401), "waiting" while the administrator is asked to allow this sign-in (the account's
+// "approve each sign-in" setting), "denied" when the administrator refused it; "" while that is not known yet.
+let loginState = "", loginRun = null, signedOut = false, loginTimer = null, loginDelay = LOGIN_RETRY_MIN;
+// Set when site.js gave this computer the website's device ID while a sign-in waits under the old one: the
+// waiting stops and the sign-in starts again with the new ID, which the administrator may already have approved.
+let deviceChanged = false;
+const RESTART = "restart";
 let evWs, evTimer, upWs, upTimer, capture, captureCase = null;
 let connected = false, capturing = false, uploading = false, loading = false, error = "";
-let waiting = "", signIn = 0;   // A sign-in waiting for the administrator (accounts approved each time).
+let supportWaiting = "";   // Start support is waiting for the administrator: the service's message.
 let state = emptyState();
 function emptyState() { return {type: "state", case_id: null, items: [], draft: "", partial: "", listening: false}; }
 const BACKLOG = 300; // Chunks of 100 ms. Beyond this the recognizer cannot keep up with the call.
@@ -23,7 +34,8 @@ const OPUS = {codec: "opus", sampleRate: 16000, numberOfChannels: 1, bitrate: 24
 const wsBase = () => serverUrl.replace(/^http/, "ws");
 const send = msg => chrome.runtime.sendMessage({to: "ui", ...msg}).catch(() => {});
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const status = () => ({connected, signedIn: !!token, capturing, uploading, loading, error, waiting, serverUrl, username, mode,
+const status = () => ({connected, signedIn: !!token, capturing, uploading, loading, error, serverUrl, waiting: supportWaiting,
+  name: opName, state: loginState, mode,
   stt: capture?.stt, source: capture?.source, engine: capture?.engine?.label, audioEvery: capture?.opus ? capture.every : null});
 const sendStatus = () => send({ev: {type: "ext-status", ...status()}});
 const sync = () => send({ev: {...state, mode}});
@@ -32,7 +44,7 @@ async function api(path, method = "GET", data, authenticated = true) {
   const headers = {};
   if (data) headers["Content-Type"] = "application/json";
   if (authenticated) {
-    if (!token) throw new Error("Sign in first");
+    if (!token) throw new Error("Start support first");
     headers.Authorization = "Bearer " + token;
   }
   const key = token;
@@ -40,8 +52,8 @@ async function api(path, method = "GET", data, authenticated = true) {
     cache: "no-store", body: data === undefined ? undefined : JSON.stringify(data)});
   const result = await response.json().catch(() => ({}));
   if (!response.ok) {
-    if (authenticated && response.status === 401 && key === token) await reset("Session expired. Sign in again.");
-    throw new Error(result.error || "Server returned HTTP " + response.status);
+    if (authenticated && response.status === 401 && key === token) { await reset("Session expired. Signing in again…"); autoLogin(); }   // Signs in again unless this was a Sign out.
+    throw Object.assign(new Error(result.error || "Server returned HTTP " + response.status), {status: response.status});
   }
   return result;
 }
@@ -161,9 +173,8 @@ function openEvents() {
 }
 
 async function reset(reason = "") {
-  token = ""; username = ""; mode = "current";
-  signIn++; waiting = "";   // A sign-in still waiting is given up.
-  clearTimeout(evTimer);
+  token = ""; opName = ""; mode = "current"; loginState = "";
+  clearTimeout(evTimer); clearTimeout(loginTimer); loginTimer = null;
   const ws = evWs;
   evWs = null; ws?.close();
   connected = false;
@@ -172,30 +183,72 @@ async function reset(reason = "") {
   await sync(); sendStatus();
 }
 
-async function auth(msg) {
-  if (token) throw new Error("Sign out before switching accounts");
-  const url = new URL(msg.url);
-  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) throw new Error("Enter an HTTP or HTTPS server URL");
-  serverUrl = url.href.replace(/\/+$/, "");
-  const signup = msg.type === "signup";
-  let result = await api(signup ? "/api/signup" : "/api/login", "POST",
-    {username: msg.username, password: msg.password, client: "extension"}, false);
-  // This account signs in only when the administrator allows it: ask again until the answer comes.
-  // Signing in again gives up a sign-in that still waits.
-  const mine = ++signIn, ticket = result.ticket;   // Only the first answer has the ticket.
+// Sign in with the account this build was made for. The packaged config.json is {serverUrl, name, username,
+// token}; the token is that account's password, sent only to /api/login. The session token the server
+// returns then rides as the Bearer for everything else.
+async function doLogin() {
+  let config = {};
+  try { config = await (await fetch(chrome.runtime.getURL("config.json"))).json(); } catch { /* none: unprovisioned */ }
+  serverUrl = String(config.serverUrl || "").replace(/\/+$/, "");
+  const name = String(config.name || ""), password = String(config.token || "");
+  if (!serverUrl || !name || !password) { loginState = "unprovisioned"; error = ""; sendStatus(); return {ok: true}; }
+  clearTimeout(loginTimer); loginTimer = null;   // Never more than one retry waiting.
   try {
-    while (!signup && result.waiting) {
-      waiting = result.message || "Waiting for the administrator to allow this sign-in…"; sendStatus();
-      await sleep(2000);
-      if (mine !== signIn) throw new Error("Sign-in cancelled");
-      result = await api("/api/login/wait", "POST", {ticket}, false);
+    // This computer's device ID: the service lets a device the account already uses straight in, and asks the
+    // administrator about any other. Only the background holds it; it goes nowhere but this sign-in.
+    deviceChanged = false;   // Before the read: an adoption that lands after it is caught by approval().
+    const device = (await chrome.runtime.sendMessage({to: "bg", type: "device-id"}).catch(() => null))?.id || "";
+    let result = await api("/api/login", "POST", {username: config.username, password, client: "extension", device}, false);
+    if (result.waiting && result.ticket) result = await approval(result);
+    if (result === RESTART) { loginState = ""; return doLogin(); }
+    if (!result) return {ok: true};   // Signed out while waiting for the administrator.
+    if (!result.token) throw new Error("The server did not start a session");
+    if (signedOut) return {ok: true};   // Sign out came while this was in flight: stay signed out.
+    token = result.token;
+    opName = result.user?.label || name;   // the server's current display name, so a console rename shows here
+    mode = result.user?.mode || mode;
+    loginState = "ok"; error = ""; loginDelay = LOGIN_RETRY_MIN;
+    openEvents();
+  } catch (err) {
+    if (signedOut) return {ok: true};
+    // A 401 means this build's account was rotated or removed: say so and stop, with no retry (the next login
+    // command, from the popup opening, tries once more). Any other failure (the network or server is not up
+    // yet, as when the browser starts first) leaves the state as it was and tries again after a growing wait.
+    if (err.status === 401) { loginState = "revoked"; error = "This build is no longer valid. Download a new one."; }
+    else if (err.status === 403 && loginState === "waiting") { loginState = "denied"; error = ""; }   // No retry either.
+    else if (err.status === 400) { loginState = ""; error = err.message; }   // An out-of-date build: retrying cannot help.
+    else {
+      if (loginState === "waiting") loginState = "";
+      error = err.message;
+      loginTimer = setTimeout(() => { loginTimer = null; autoLogin(); }, loginDelay);
+      loginDelay = Math.min(loginDelay * 2, LOGIN_RETRY_MAX);
     }
-  } finally { if (mine === signIn) { waiting = ""; sendStatus(); } }
-  if (!signup) {
-    token = result.token; username = result.user.username; mode = result.user.mode;
-    openEvents(); error = ""; sendStatus();
   }
+  sendStatus();
   return {ok: true};
+}
+
+// The account's "approve each sign-in" is on: ask the server again until the administrator answers. Returns the
+// session, or null after a Sign out. A refusal throws 403; a sign-in that stopped waiting (410) throws too, and
+// doLogin then starts a fresh one after its usual back-off.
+async function approval(first) {
+  loginState = "waiting"; error = ""; sendStatus();
+  for (;;) {
+    await sleep(LOGIN_WAIT_EVERY);
+    if (signedOut) { loginState = ""; return null; }
+    if (deviceChanged) return RESTART;
+    const result = await api("/api/login/wait", "POST", {ticket: first.ticket}, false);
+    if (!result.waiting) return result;
+  }
+}
+
+// Idempotent: already signed in returns at once, and a login in progress is shared. After Sign out nothing
+// signs in again until an explicit login command (the popup opening) asks.
+function autoLogin(explicit = false) {
+  if (explicit) signedOut = false;
+  if (signedOut) return Promise.resolve({ok: true});
+  if (token) return Promise.resolve({ok: true});
+  return loginRun ||= doLogin().finally(() => { loginRun = null; });
 }
 
 // ---- call audio: the tab, or the desktop helper for meeting apps outside Chrome ----
@@ -316,18 +369,27 @@ const failed = cap => async err => {
 };
 
 // ---- the socket that carries the call to the server: audio, or text recognized here ----
-function openUpload() {
+// Start support confirms the account's own password: it is the socket's first message, and the server accepts
+// nothing before it. The password is dropped as soon as it is sent and never kept, so a lost connection cannot
+// reconnect by itself: support stops, and Start support asks again. Resolves once the server accepts the
+// password; rejects with the server's reason when it does not.
+function openUpload(password) {
   clearTimeout(upTimer);
   const cap = capture;
-  if (!cap || !token) return;
+  if (!cap || !token) return Promise.reject(new Error("Not signed in"));
   const local = cap.stt !== "server";
   const query = new URLSearchParams({...(captureCase && {case_id: captureCase}), ...(cap.opus && {codec: "opus"})});
   const ws = upWs = new WebSocket(wsBase() + (local ? "/ws/text?" : "/ws/audio?") + query, ["vca", "session." + token]);
   const say = msg => { if (ws.readyState === 1) ws.send(JSON.stringify(msg)); };
+  let confirmed = false, settle;
+  const accepted = new Promise((resolve, reject) => { settle = {resolve, reject}; });
   ws.binaryType = "arraybuffer";
+  ws.onopen = () => { say({type: "confirm", password}); password = null; };
   ws.onmessage = async e => {
     if (upWs !== ws) return;
     const result = JSON.parse(e.data);
+    if (result.type === "waiting") { supportWaiting = result.message || "Waiting for the administrator…"; sendStatus(); return; }
+    if (result.type === "confirmed") { confirmed = true; supportWaiting = ""; settle.resolve(); return; }
     if (result.error) {
       error = result.error; await stop(); return;
     }
@@ -357,15 +419,20 @@ function openUpload() {
       });
     }
   };
-  ws.onclose = () => {
-    if (upWs !== ws) return;
-    uploading = false; cap.seg = null; error = "Reconnecting to server…"; sendStatus();
-    upTimer = setTimeout(openUpload, 1500);
+  ws.onclose = async e => {
+    password = null;
+    if (supportWaiting && upWs === ws) { supportWaiting = ""; sendStatus(); }
+    if (upWs !== ws) { settle.reject(new Error("Stopped")); return; }
+    uploading = false; cap.seg = null;
+    if (!confirmed) { settle.reject(new Error(e.reason || "Could not start support")); return; }
+    error = "The connection to the service was lost. Press Start support again.";
+    await stop(); sendStatus();
   };
+  return accepted;
 }
 
 async function start(msg) {
-  if (!connected) throw new Error("Sign in and connect to the server first");
+  if (!connected) throw new Error("Start support to connect to the service first");
   await stop();
   const cap = capture = {stt: msg.stt || "server", source: msg.source || "tab", queue: Promise.resolve(), backlog: 0,
     out: [], pending: [], draft: "", partial: ""};
@@ -397,7 +464,8 @@ async function start(msg) {
       if (capture !== cap) return {ok: false, error: "Stopped"};
       loading = false;
     }
-    openUpload(); sendStatus();
+    sendStatus();
+    await openUpload(msg.password);
     return {ok: true};
   } catch (err) {
     if (capture === cap) { await stop(); error = err.message; sendStatus(); }
@@ -409,7 +477,7 @@ async function stop() {
   clearTimeout(upTimer);
   const ws = upWs, previous = capture;
   captureCase = upWs = capture = null;
-  capturing = uploading = loading = false;
+  capturing = uploading = loading = false; supportWaiting = "";
   sendStatus();
   // Tell the server first. It then reports the call as stopped at once, while the
   // last audio or text is still being prepared here.
@@ -435,9 +503,16 @@ async function stop() {
 
 async function command(msg) {
   switch (msg.type) {
-    case "connect": case "signup": return auth(msg);
+    case "login": return autoLogin(true);
+    case "device-adopted":   // From the background, after site.js: sign in with the website's device ID.
+      if (!token && !signedOut) {
+        if (loginRun) deviceChanged = true;   // In flight or waiting: approval() starts over with the new ID.
+        else autoLogin();
+      }
+      break;
     case "disconnect":
-      try { await api("/api/logout", "POST"); } finally { await reset(); }
+      signedOut = true;   // Stay signed out until the popup is opened again.
+      try { if (token) await api("/api/logout", "POST"); } finally { await reset(); }
       break;
     case "start": return start(msg);
     case "stop": await stop(); break;
@@ -450,8 +525,6 @@ async function command(msg) {
       return api("/api/generate", "POST", {case_id});
     }
     case "ask": return api("/api/ask", "POST", {text: msg.text, ...(msg.case_id != null && {case_id: msg.case_id})});
-    case "profile-get": return api("/api/profile");
-    case "profile-save": return api("/api/profile", "PUT", {profile: msg.profile});
     case "sentences": return api("/api/sentences", "PUT", {sentences: msg.sentences});
     case "mode":
       await api("/api/mode", "PUT", {mode: msg.mode});
@@ -466,3 +539,4 @@ chrome.runtime.onMessage.addListener((msg, _sender, reply) => {
   command(msg).then(reply, err => reply({ok: false, error: err.message}));
   return true;
 });
+autoLogin();   // The offscreen document loads when the browser starts: sign in with the packaged account.

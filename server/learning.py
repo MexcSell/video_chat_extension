@@ -1,14 +1,13 @@
-"""Learning: turn text, documents, web pages, pictures and videos into short notes that every answer uses.
-
-Nothing uploaded is kept. A file is read, analysed and deleted; only the title, a one-line summary and the
-notes the analysis model writes are stored.
-"""
+"""Extract searchable reference passages and analysis notes for live answers."""
 import base64
 import html
 import html.parser
 import ipaddress
+import os
 import re
 import socket
+import subprocess
+import tempfile
 import zipfile
 from pathlib import Path
 from urllib.parse import urljoin, urlsplit
@@ -27,7 +26,8 @@ PAGE_LIMIT = 10 * 1024 * 1024  # Bytes read from a web page.
 URLS_PER_LEARN = 10
 SOURCE_LIMIT = 40_000  # Characters of a source that the analysis model reads.
 NOTES_LIMIT = 3_000  # Characters of notes kept per learned item.
-PROMPT_BUDGET = 12_000  # Characters of notes added to every answer's system prompt, newest first.
+PROMPT_BUDGET = 6_000  # Maximum characters of retrieved notes added to an answer.
+PASSAGE_LIMIT = 1_200  # Short enough to include several passages in one answer.
 MEDIA_SECONDS = 30 * 60  # Seconds of a video's or recording's sound that are transcribed.
 CHUNK_SECONDS = 30  # Transcribed in pieces, so live calls can use the speech model in between.
 RATE = 16000
@@ -47,11 +47,27 @@ TITLE: a short title, at most 8 words
 SUMMARY: one plain sentence saying what the material is about
 NOTES:
 the key facts, names, numbers, definitions, steps and conclusions, one short plain line each, at most 300 words.
+For a résumé, preserve the person's roles, employers, dates, skills and achievements.
 For a picture, describe what it shows and copy any text in it."""
 
 
+def passages(text):
+    """Split bounded source text for retrieval, keeping lines or words together where possible."""
+    remaining = text.strip()
+    while len(remaining) > PASSAGE_LIMIT:
+        split = remaining.rfind("\n", PASSAGE_LIMIT // 2, PASSAGE_LIMIT)
+        if split < 0:
+            split = remaining.rfind(" ", PASSAGE_LIMIT // 2, PASSAGE_LIMIT)
+        if split < 0:
+            split = PASSAGE_LIMIT
+        yield remaining[:split].rstrip()
+        remaining = remaining[split:].lstrip()
+    if remaining:
+        yield remaining
+
+
 def kind_of(filename, content_type=""):
-    """image, media, pdf, office, html or text. None for a type that cannot be learned."""
+    """Return the extraction kind, or None for a type that cannot be learned."""
     ext = Path(filename or "").suffix.lower()
     content_type = (content_type or "").split(";")[0].strip().lower()
     if ext in IMAGE_TYPES or content_type in IMAGE_TYPES.values():
@@ -62,6 +78,8 @@ def kind_of(filename, content_type=""):
         return "pdf"
     if ext in OFFICE:
         return "office"
+    if ext == ".doc" or content_type == "application/msword":
+        return "word"
     if ext in HTML or content_type in ("text/html", "application/xhtml+xml"):
         return "html"
     if ext in TEXT or content_type.startswith("text/") or content_type in ("application/json", "application/xml"):
@@ -171,6 +189,24 @@ def file_text(path, kind):
     """Text of a document. Runs in a worker thread."""
     if kind == "pdf":
         return pdf_text(path)
+    if kind == "word":
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            try:
+                subprocess.run(
+                    ["libreoffice", f"-env:UserInstallation={(work / 'profile').as_uri()}", "--headless",
+                     "--convert-to", "txt:Text (encoded):UTF8", "--outdir", directory, str(Path(path).resolve())],
+                    check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30,
+                    env={"PATH": os.defpath, "HOME": directory, "XDG_CACHE_HOME": directory,
+                         "LC_ALL": "C.UTF-8", "GSETTINGS_BACKEND": "memory"},
+                )
+                return tidy((work / Path(path).with_suffix(".txt").name).read_text("utf-8-sig"))
+            except FileNotFoundError as exc:
+                if exc.filename == "libreoffice":
+                    raise ValueError("Reading .doc files requires LibreOffice Writer on the server") from exc
+                raise ValueError("This Word document could not be opened") from exc
+            except (subprocess.SubprocessError, UnicodeError) as exc:
+                raise ValueError("This Word document could not be converted to text") from exc
     if kind == "office":
         try:
             return office_text(path)

@@ -185,6 +185,52 @@ class Live(unittest.TestCase):
         self.assertEqual(asked, [("/api/login", "desktop"), ("/api/login/wait", "abc"), ("/api/login/wait", "abc")])
         self.assertEqual(told, ["Waiting for the administrator to allow this sign-in…"] * 2)
 
+    def test_device_id_is_made_once_and_kept(self):
+        with tempfile.TemporaryDirectory() as one, tempfile.TemporaryDirectory() as two:
+            first = voice_core.device_id(Path(one) / "device.json")
+            self.assertRegex(first, r"^[A-Za-z0-9_-]{16,128}$")
+            self.assertEqual(voice_core.device_id(Path(one) / "device.json"), first)   # Kept across starts.
+            self.assertNotEqual(voice_core.device_id(Path(two) / "device.json"), first)
+            (Path(one) / "device.json").write_text("not json")                       # A broken file is replaced.
+            self.assertRegex(voice_core.device_id(Path(one) / "device.json"), r"^[A-Za-z0-9_-]{16,128}$")
+
+    def test_sign_in_sends_this_computers_device_and_shows_the_servers_reason(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        from unittest.mock import patch
+        seen = []
+
+        class Service(BaseHTTPRequestHandler):
+            def do_POST(self):
+                data = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                seen.append((data.get("device"), self.headers["User-Agent"]))
+                status, reply = (400, {"error": "This app is out of date — download it again."}) if not data.get("device") \
+                    else (200, {"token": "t0k", "user": {"username": "lee"}})
+                body = json.dumps(reply).encode()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *args):
+                pass
+
+        server = ThreadingHTTPServer(("127.0.0.1", 0), Service)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            with tempfile.TemporaryDirectory() as home, patch.object(voice_core, "APP_DIR", Path(home)):
+                client = ServiceClient("127.0.0.1:%d" % server.server_address[1])
+                client.login("lee", "pw")
+                mine = voice_core.device_id()
+                with patch.object(voice_core, "device_id", return_value=""):
+                    with self.assertRaises(ServiceError) as caught:
+                        client.login("lee", "pw")
+        finally:
+            server.shutdown()
+        self.assertEqual(seen[0][0], mine)
+        self.assertTrue(seen[0][1].startswith("VideoChatAssistant-Windows/"))
+        self.assertEqual(str(caught.exception), "This app is out of date — download it again.")
+
     def test_service_live_reports_an_unreachable_service(self):
         try:
             import websockets  # noqa: F401

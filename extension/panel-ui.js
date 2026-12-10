@@ -10,6 +10,22 @@
  * panel listens for F8 and F9 itself; on a page, typer.js does and calls p.generate().
  */
 (function () {
+  // The day of a conversation as YYYY-MM-DD, in local time. when: seconds since the epoch.
+  function isoDay(when) {
+    const d = new Date(when * 1000), pad = n => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+  // A conversation as plain text: a heading line, then each question and its answer, in order.
+  function conversationText({ caseId, when, turns }) {
+    const lines = [`Case ${caseId ?? "—"} — ${isoDay(when)}`, ""];
+    for (const t of turns) {
+      const answer = (t.answer || "").trim() || (t.error ? `(no answer: ${t.error})` : "(no answer yet)");
+      lines.push("Q: " + (t.question || "").trim(), "A: " + answer, "");
+    }
+    return lines.slice(0, -1).join("\n") + "\n";
+  }
+  const conversationFile = (caseId, when) => `conversation-${caseId ?? "new"}-${isoDay(when)}.txt`;
+
   const CSS = `
 :host{all:initial}
 *{box-sizing:border-box}
@@ -165,10 +181,127 @@
 .h.ne,.h.nw,.h.se,.h.sw{width:16px;height:16px}
 .h.ne{top:-3px;right:-3px;cursor:nesw-resize}.h.sw{bottom:-3px;left:-3px;cursor:nesw-resize}
 .h.nw{top:-3px;left:-3px;cursor:nwse-resize}.h.se{bottom:-3px;right:-3px;cursor:nwse-resize}
+/* Only answer content supports markup; transcripts and service errors are ordinary text. */
+.panel{--answer-accent:#b2e887;--code-bg:rgba(162,186,215,.12)}
+.panel.light,.panel.embedded{--answer-accent:#276739;--code-bg:rgba(68,111,85,.09)}
+.a,.m2 .abox{white-space:normal;line-height:1.55;overflow-wrap:anywhere}
+.answer-block{margin:0;white-space:pre-line}
+.answer-block + .answer-block{margin-top:.55em}
+ul.answer-block,ol.answer-block{padding-inline-start:1.45em}
+.answer-block li+li{margin-top:.32em}
+.answer-block strong,.answer-block li::marker{font-weight:700;color:var(--answer-accent)}
+h4.answer-block{font-size:1em;color:var(--answer-accent)}
+.answer-block code{font:500 .85em/1.45 ui-monospace,Consolas,monospace;background:var(--code-bg);
+  border:1px solid rgba(127,149,140,.35);border-radius:.32em;padding:.04em .28em;white-space:pre-wrap}
+.answer-error{display:block;color:#ffaaa3}.light .answer-error{color:#982d29}
+.panel.reader{container-type:inline-size}
+.panel.reader.method2{--rail:clamp(195px,26%,310px);--paper:#1b222b;--rail-bg:#151c23;
+  --reading-ink:#edf1f3;--reading-muted:#b1bfca;--edge:rgba(159,178,180,.2);--question-accent:#8cc9c1;
+  --answer-accent:#b2e887;--code-bg:rgba(162,186,215,.12);background:var(--paper);color:var(--reading-ink)}
+.panel.reader.light.method2{--paper:#f8faf8;--rail-bg:#eef3f1;--reading-ink:#172821;--reading-muted:#52645d;
+  --question-accent:#247166;--edge:#ccd8d1;--answer-accent:#276739;--code-bg:rgba(68,111,85,.09)}
+.reader.method2 .bar{background:var(--rail-bg);color:var(--reading-muted);border-bottom:1px solid var(--edge)}
+.reader.method2 .body{display:grid;grid-template-columns:minmax(0,1fr) var(--rail)}
+.reader.method2 .m2{position:relative;grid-column:1;grid-row:1;min-width:0;min-height:0}
+.reader.method2 .scroll{position:relative;inset:auto;display:block;grid-column:2;grid-row:1;min-width:0;
+  background:var(--rail-bg);border-inline-start:1px solid var(--edge);padding:10px;overflow:auto}
+.reader.method2 .scroll .empty{color:var(--reading-muted)}
+.reader .history-title{display:none}
+.reader.method2 .history-title{display:block;position:sticky;top:-10px;z-index:1;background:var(--rail-bg);
+  color:var(--reading-muted);font:600 12px/1.4 system-ui,sans-serif;margin:-10px -10px 8px;padding:7px 10px;border-bottom:1px solid var(--edge)}
+.reader button.q{font:inherit;text-align:start;background:none;border:0}
+.reader.method2 .row{display:flex;flex-direction:column;align-items:flex-start;gap:6px;border:0;margin:0 0 12px}
+.reader.method2 .row .q,.reader.method2 .row .a{max-width:96%;font:400 12px/1.45 system-ui,sans-serif;
+  padding:7px 9px;border-radius:7px;border:1px solid var(--edge);color:var(--reading-ink);text-align:left}
+.reader.method2 .row .q{background:rgba(116,177,167,.13);cursor:pointer}
+.reader.method2 .row button.q:hover,.reader.method2 .row button.q:focus-visible{border-color:var(--question-accent)}
+.reader.method2 .row .a{align-self:flex-end;background:rgba(143,161,185,.08)}
+.reader.method2 .row strong,.reader.method2 .row li::marker{font-weight:600;color:inherit}
+.reader.method2 .row .a:empty:not(.live){display:none}
+.reader.method2 .m2 .qtext,.reader.method2 .m2 .qfull,.reader.method2 .m2 .abox{color:var(--reading-ink)}
+.reader.method2 .m2 .qtext.wait{color:var(--reading-muted)}
+.reader.method2 .m2 .abox{font-weight:400;padding:12px 18px 18px;line-height:1.58}
+.embedded.reader.method2 .m2 .abox,.embedded.reader.method2 .m2 .qtext:not(.wait){font-size:17px}
+.reader.method2.answering .m2 .qbox{height:auto;max-height:34%;padding:10px 12px;border-color:var(--edge)}
+.reader.method2.answering .m2 .qtext{align-self:stretch;white-space:pre-wrap;overflow:auto;font-size:clamp(16px,var(--fs2),26px);font-weight:650;
+  border-inline-start:3px solid var(--question-accent);padding:0 5px 0 9px}
+.embedded.reader.method2.answering .m2 .qtext{font-size:18px}
+.reader.method2 .m2 .more,.reader.method2 .m2 .qfull{display:none}
+.reader.method2 .foot{border-color:var(--edge);background:var(--rail-bg)}
+.reader.method2 .foot button{background:rgba(116,177,167,.15);color:var(--reading-ink)}
+.bar .history-toggle{display:none}
+@container(max-width:650px){
+  .reader.method2 .body{display:block}
+  .reader.method2 .m2,.reader.method2.history-open .scroll{position:absolute;inset:0}
+  .reader.method2 .scroll,.reader.method2.history-open .m2{display:none}
+  .reader.method2.history-open .scroll{display:block;border:0}
+  .reader.method2 .bar .history-toggle{display:block;color:var(--reading-ink);padding:4px 10px}
+}
+
 `;
 
   const MIN_W = 260, MIN_H = 120;
+  const MAX_SENTENCES = 30;   // The most sentences an answer can have (the service device checks the same).
   const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
+
+  // The model emits a small Markdown subset. Build text nodes even for HTML-looking input.
+  function appendInline(parent, text) {
+    const tokens = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*/g;
+    let end = 0;
+    for (const match of text.matchAll(tokens)) {
+      parent.append(text.slice(end, match.index));
+      const span = document.createElement(match[1] !== undefined ? "code" : match[2] !== undefined ? "strong" : "em");
+      span.textContent = match[1] ?? match[2] ?? match[3];
+      parent.append(span);
+      end = match.index + match[0].length;
+    }
+    parent.append(text.slice(end));
+  }
+
+  const renderedAnswers = new WeakMap();
+  function renderAnswer(target, text, error = "") {
+    const previous = renderedAnswers.get(target);
+    if (previous?.text === text && previous.error === error) return;
+    const fragment = document.createDocumentFragment();
+    let block = null;
+    for (const line of text.split(/\r?\n/)) {
+      if (!line.trim()) { block = null; continue; }
+      const heading = /^#{1,6}\s+(.+)$/.exec(line);
+      if (heading) {
+        const label = document.createElement("h4");
+        label.className = "answer-block";
+        appendInline(label, heading[1]);
+        fragment.append(label);
+        block = null;
+        continue;
+      }
+      const marker = /^\s*(?:[-*•]|(\d{1,4})[.)])\s+(.+)$/.exec(line);
+      const tag = marker ? (marker[1] ? "ol" : "ul") : "p";
+      if (!block || block.localName !== tag) {
+        block = document.createElement(tag);
+        block.className = "answer-block";
+        if (tag === "ol") block.start = Number(marker[1]);
+        fragment.append(block);
+      } else if (!marker) {
+        block.append("\n");
+      }
+      if (marker) {
+        const item = document.createElement("li");
+        appendInline(item, marker[2]);
+        block.append(item);
+      } else {
+        appendInline(block, line);
+      }
+    }
+    if (error) {
+      const note = document.createElement("span");
+      note.className = "answer-error";
+      note.textContent = error;
+      fragment.append(note);
+    }
+    target.replaceChildren(fragment);
+    renderedAnswers.set(target, {text, error});
+  }
 
   function create(o) {
     const mode = o.mode || "overlay";
@@ -177,10 +310,12 @@
     style.textContent = CSS;
     const el = document.createElement("div");
     el.className = "panel " + mode;
+    el.classList.toggle("reader", !!o.reader);
     el.innerHTML = `
       <div class="bar" data-nodrag-text>
         <div class="l">Question</div><div class="r">Answer</div>
         <div class="rec" hidden title="The other person's audio is being turned into text">Transcribing</div>
+        ${o.reader ? '<button class="history-toggle" data-a="history" aria-expanded="false">History</button>' : ""}
         <div class="btns">
           <button data-a="select" title="Text-select mode (drag-to-move is off)">Aa</button>
           ${mode !== "embedded" ? '<button data-a="method" title="Method settings: how questions and answers are laid out">M2</button>' : ""}
@@ -188,7 +323,7 @@
           ${mode === "overlay" ? '<button data-a="min" title="Minimize">–</button>' : ""}
           <button data-a="clear" title="Delete this case">⌫</button>
           ${mode === "overlay" && o.onPopout ? '<button data-a="pop" title="Pop out to own window">⧉</button>' : ""}
-          ${mode === "overlay" && o.onClose ? '<button data-a="close" title="Hide">✕</button>' : ""}
+          ${o.onClose ? '<button data-a="close" title="Close">✕</button>' : ""}
         </div>
       </div>
       ${mode !== "embedded" ? `<div class="look meth" hidden>
@@ -196,14 +331,14 @@
         <label class="size" title="The text of the questions and answers, in this method. It never shrinks; what does not fit scrolls.">Text size
           <input type="range" min="12" max="48" step="1" aria-label="Text size"><output></output></label>
         ${o.onSentences ? `<label title="How many sentences an answer has. It applies to your account, in every window.">Answer
-          <select aria-label="Sentences in an answer">${Array.from({ length: 10 }, (_, i) =>
+          <select aria-label="Sentences in an answer">${Array.from({ length: MAX_SENTENCES }, (_, i) =>
             `<option value="${i + 1}">${i + 1} sentence${i ? "s" : ""}</option>`).join("")}</select></label>` : ""}
         <small></small>
       </div>
       <div class="look tone" hidden>
         <div class="seg" role="group" aria-label="Theme"><button data-theme="dark">Dark</button><button data-theme="light">Light</button></div>
         <label title="100%: solid. 0%: completely transparent.">Transparency <input type="range" min="0" max="100" step="1" aria-label="Transparency"><output></output></label>
-        ${mode === "window" ? "<small>The window itself stays solid: Chrome cannot show what is behind it.</small>" : ""}
+        ${mode === "window" && !o.transparentWindow ? "<small>Chrome draws this window on a solid background.</small>" : ""}
       </div>` : ""}
       <div class="body"><div class="scroll"></div><div class="split"></div>
         <div class="m2"><div class="qbox"><div class="qtext"></div><button type="button" class="more" title="Show the whole question">…</button><div class="qfull"></div></div><div class="abox"></div></div></div>
@@ -211,7 +346,8 @@
         placeholder="Type a question… (Shift+Enter: new line)" maxlength="20000" autocomplete="off" spellcheck="true"></textarea></div><button
         type="submit">Ask</button></form><button type="button" class="typ" hidden
         title="Type the question box's text into the page like a person, then stop (F8 · F8 or Esc stops it early)"><span>Typing</span><kbd>F8</kbd></button><button
-        type="button" class="gen" title="Generate Answer (F9)"><span>Generate Answer</span><kbd>F9</kbd></button><output role="status"></output></div>
+        type="button" class="gen" title="Generate Answer (F9)"><span>Generate Answer</span><kbd>F9</kbd></button><button
+        type="button" class="save" title="Save the questions and answers as a text file" disabled>Save as text</button><output role="status"></output></div>
       ${mode === "overlay" ? ["n", "s", "e", "w", "ne", "nw", "se", "sw"].map(d => `<div class="h ${d}" data-h="${d}"></div>`).join("") : ""}`;
     root.append(style, el);
 
@@ -223,6 +359,18 @@
     const generate = foot.querySelector(".gen");
     const askForm = foot.querySelector(".askf"), askInput = askForm.querySelector("textarea");
     const typ = foot.querySelector(".typ"), out = foot.querySelector("output");
+    // Save as text: the questions and answers on screen, downloaded as a .txt file.
+    const save = foot.querySelector(".save");
+    save.onclick = () => {
+      const turns = [...rows.values()].map(r => r.turn);
+      if (!turns.length) return;
+      const when = turns[0].t || Date.now() / 1000;
+      const blob = new Blob([conversationText({ caseId, when, turns })], { type: "text/plain;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const link = Object.assign(document.createElement("a"), { href: url, download: conversationFile(caseId, when) });
+      document.body.append(link); link.click(); link.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    };
     let generating = false, asking = false, typing = false;
     askForm.hidden = !o.onAsk;
     typ.hidden = !o.onType;
@@ -325,7 +473,7 @@
       }, true);
     }
     let rect = Object.assign({ x: null, y: null, w: 640, h: 300 }, o.rect || {});
-    let split = o.split || 50;
+    let split;
     const emit = (patch) => o.onChange && o.onChange(patch);
 
     let minimized = false;
@@ -340,10 +488,10 @@
       Object.assign(el.style, { left: rect.x + "px", top: rect.y + "px", width: rect.w + "px", height: minimized ? "30px" : rect.h + "px" });
       if (askInput.classList.contains("tall")) grow();
     }
-    function applySplit() { el.style.setProperty("--split", split + "%"); }
-    // Transparency is the panel's alpha, text included: 100% is solid, 0% completely transparent. Over a
-    // page the page shows through; a window of its own fades into its own background, since Chrome
-    // cannot show the screen behind a window.
+    function setSplit(value) {
+      split = clamp(Number.isFinite(value) ? value : 50, 12, 88);
+      el.style.setProperty("--split", split + "%");
+    }
     const look = el.querySelector(".look.tone"), range = look?.querySelector("input"), rangeOut = look?.querySelector("output");
     const methRow = el.querySelector(".look.meth");
     let theme = "dark";
@@ -352,7 +500,7 @@
       const n = v == null || v === "" ? NaN : Number(v);
       const alpha = Number.isFinite(n) ? clamp(n, 0, 1) : 1;
       el.style.setProperty("--alpha", String(alpha));
-      el.classList.toggle("seethru", mode === "overlay" && alpha < 0.55);
+      el.classList.toggle("seethru", (mode === "overlay" || o.transparentWindow) && alpha < 0.55);
       el.classList.toggle("faint", alpha < 0.5);
       el.classList.toggle("gone", alpha < 0.2);
       if (range) { range.value = String(Math.round(alpha * 100)); rangeOut.textContent = range.value + "%"; }
@@ -361,7 +509,7 @@
       theme = t === "light" ? "light" : "dark";
       if (mode !== "embedded") el.classList.toggle("light", theme === "light");
       look?.querySelectorAll("[data-theme]").forEach(b => b.classList.toggle("on", b.dataset.theme === theme));
-      if (mode === "window") {
+      if (mode === "window" && !o.transparentWindow) {
         document.body.style.background = theme === "light" ? "#eef1f5" : "#0b0d12";
         document.documentElement.style.colorScheme = theme;
       }
@@ -387,6 +535,15 @@
     const body = el.querySelector(".body"), m2 = el.querySelector(".m2");
     const qbox = m2.querySelector(".qbox"), qtext = m2.querySelector(".qtext"), more = m2.querySelector(".more");
     const qfull = m2.querySelector(".qfull"), abox = m2.querySelector(".abox"), heading = el.querySelector(".bar .l");
+    const historyToggle = el.querySelector(".history-toggle");
+    let reviewed = null;
+    function showHistory(open) {
+      el.classList.toggle("history-open", open);
+      if (historyToggle) {
+        historyToggle.textContent = open ? "Back to answer" : "History";
+        historyToggle.setAttribute("aria-expanded", String(open));
+      }
+    }
     let method = mode === "embedded" ? 1 : 2;
     let latest = null;        // The last question asked: { id, question, answer, error, done }.
     let view = "q";           // "q": the question fills the panel. "a": one line of question, the answer large.
@@ -395,7 +552,7 @@
     const METHODS = { 1: "Every question and answer, side by side in a list.",
       2: "The question fills the panel while it is said. Generate Answer shows the answer large." };
     function setMethod(m) {
-      method = mode === "embedded" ? 1 : +m === 1 ? 1 : 2;
+      method = mode === "embedded" ? (o.reader ? 2 : 1) : +m === 1 ? 1 : 2;
       el.classList.toggle("method2", method === 2);
       const btn = el.querySelector('.bar [data-a="method"]');
       if (btn) btn.textContent = "M" + method;
@@ -418,8 +575,9 @@
     function render2() {
       if (method !== 2) return;
       const now = said();
+      const current = reviewed || latest;
       // Nothing being said now: the last answer, if there is one, rather than an empty panel.
-      const showing = pending || latest && (view === "a" || !now) ? "a" : "q";
+      const showing = reviewed || pending || latest && (view === "a" || !now) ? "a" : "q";
       el.classList.toggle("answering", showing === "a");
       heading.textContent = showing === "a" ? "Answer" : "Question";
       if (showing === "q") {
@@ -430,12 +588,13 @@
         qtext.textContent = now || "Waiting for the other person to talk…";
         if (end) qtext.scrollTop = qtext.scrollHeight;
       } else {
-        const question = pending ? now || latest?.question || "" : latest.question;
+        const waiting = pending && !reviewed;
+        const question = waiting ? now || latest?.question || "" : current.question;
         qtext.classList.remove("wait");
         qtext.textContent = question;
         qfull.textContent = question;
-        const it = pending ? null : latest;
-        abox.textContent = it ? [it.answer, it.error].filter(Boolean).join(" · ") : "";
+        const it = waiting ? null : current;
+        renderAnswer(abox, it?.answer || "", it?.error);
         abox.classList.toggle("err", !!it?.error);
         abox.classList.toggle("live", !it || !it.done);
         if (!el.classList.contains("a-shown") || answerId !== it?.id) abox.scrollTop = 0;   // A new answer is read from its start.
@@ -470,7 +629,7 @@
     const sentencePick = methRow?.querySelector("select");
     let sentences = 3;
     function showSentences(n) {
-      if (Number.isInteger(n) && n >= 1 && n <= 10) sentences = n;
+      if (Number.isInteger(n) && n >= 1 && n <= MAX_SENTENCES) sentences = n;
       if (sentencePick) sentencePick.value = String(sentences);
     }
     sentencePick?.addEventListener("change", async () => {
@@ -494,7 +653,7 @@
       if (qbox.classList.contains("open") && !e.target.closest(".qfull,.more")) qbox.classList.remove("open");
     }, true);
 
-    applyRect(); applySplit(); setOpacity(o.opacity == null ? 0.85 : o.opacity); setTheme(o.theme);
+    applyRect(); setSplit(o.split); setOpacity(o.opacity == null ? 0.85 : o.opacity); setTheme(o.theme);
     setTextSize(o.textSize); showSentences(3);
     setMethod(o.method ?? 2);
     if (mode === "overlay") window.addEventListener("resize", applyRect);
@@ -509,15 +668,28 @@
       scroll.querySelector(".empty")?.remove();
       const row = document.createElement("div");
       row.className = "row";
-      const q = document.createElement("div"); q.className = "q"; q.textContent = it.question ?? it.text ?? "";
+      const turn = {id: it.id, question: it.question ?? it.text ?? "", answer: it.answer || "", error: it.error, done: !!it.done, t: it.t};
+      const q = document.createElement(o.reader ? "button" : "div"); q.className = "q"; q.textContent = turn.question;
+      if (o.reader) {
+        q.type = "button";
+        q.onclick = () => {
+          if (method !== 2) setMethod(2);
+          reviewed = turn === latest ? null : turn;
+          view = "a";
+          showHistory(false);
+          render2();
+        };
+      }
       const a = document.createElement("div"); a.className = "a";
-      a.textContent = it.answer || "";
-      if (it.error) { a.classList.add("err"); a.textContent = [it.answer, it.error].filter(Boolean).join(" · "); }
+      renderAnswer(a, turn.answer, turn.error);
+      if (it.error) a.classList.add("err");
       if (!it.done) a.classList.add("live");
       row.append(q, a);
       if (partialRow) scroll.insertBefore(row, partialRow); else scroll.append(row);
-      rows.set(it.id, { row, a });
+      rows.set(it.id, { a, turn });
+      save.disabled = false;
       stick(was);
+      return turn;
     }
     function showEmpty() {
       if (!rows.size && !partialRow && !scroll.querySelector(".empty")) {
@@ -526,7 +698,16 @@
         scroll.append(d);
       }
     }
-    function reset() { scroll.textContent = ""; rows.clear(); partialRow = null; showEmpty(); }
+    function reset() {
+      scroll.replaceChildren();
+      if (o.reader) {
+        const label = document.createElement("h3");
+        label.className = "history-title"; label.textContent = "Conversation";
+        scroll.append(label);
+      }
+      rows.clear(); partialRow = null; showEmpty();
+      save.disabled = true;
+    }
     showEmpty();
 
     function handle(ev) {
@@ -541,9 +722,8 @@
           draft = ev.draft || "";
           status("");
           reset();
-          (ev.items || []).forEach(addRow);
-          const last = ev.items?.[ev.items.length - 1];
-          latest = last ? { id: last.id, question: last.question ?? last.text ?? "", answer: last.answer || "", error: last.error, done: !!last.done } : null;
+          latest = reviewed = null;
+          for (const item of ev.items || []) latest = addRow(item);
           clearTimeout(pendingTimer); pending = false;
           view = draft || ev.partial || !latest ? "q" : "a";
           handle({type: "partial", text: ev.partial || ""});
@@ -552,15 +732,13 @@
         }
         case "question":
           // Method 2: a question asked brings its answer to the front, until the other person talks again.
-          latest = { id: ev.id, question: ev.text, answer: "", done: false };
+          reviewed = null;
           clearTimeout(pendingTimer); pending = false; view = "a";
-          if (ev.keep_draft) {
-            addRow({ id: ev.id, question: ev.text, answer: "", done: false });
-            break;
+          if (!ev.keep_draft) {
+            draft = partial = "";
+            if (partialRow) { partialRow.remove(); partialRow = null; }
           }
-          draft = partial = "";
-          if (partialRow) { partialRow.remove(); partialRow = null; }
-          addRow({ id: ev.id, question: ev.text, answer: "", done: false });
+          latest = addRow({ id: ev.id, question: ev.text });
           break;
         case "draft":
         case "partial":
@@ -586,24 +764,33 @@
           break;
         case "answer_delta": {
           const r = rows.get(ev.id);
-          if (r) { r.a.textContent += ev.delta; stick(was); }
-          if (latest?.id === ev.id) latest.answer += ev.delta;
+          if (r) {
+            r.turn.answer += ev.delta;
+            renderAnswer(r.a, r.turn.answer);
+            stick(was);
+          }
           break;
         }
         case "recording":
           live.hidden = !ev.listening;
           break;
-        case "answer_done":
-          rows.get(ev.id)?.a.classList.remove("live");
-          if (latest?.id === ev.id) latest.done = true;
+        case "answer_done": {
+          const r = rows.get(ev.id);
+          if (r) { r.a.classList.remove("live"); r.turn.done = true; }
           break;
+        }
         case "typing_done":   // A run of Typing ended: typed in full, stopped, or failed.
           if (ev.run && ev.run === typingRun) finishTyping(ev.result || {});
           break;
         case "answer_error": {
           const r = rows.get(ev.id);
-          if (r) { r.a.classList.remove("live"); r.a.classList.add("err"); r.a.textContent = [r.a.textContent, ev.error].filter(Boolean).join(" · "); }
-          if (latest?.id === ev.id) { latest.done = true; latest.error = ev.error || "Failed"; }
+          if (r) {
+            r.turn.done = true;
+            r.turn.error = ev.error || "Failed";
+            r.a.classList.remove("live");
+            r.a.classList.add("err");
+            renderAnswer(r.a, r.turn.answer, r.turn.error);
+          }
           break;
         }
       }
@@ -615,6 +802,7 @@
     el.querySelector(".bar").addEventListener("click", (e) => {
       const a = e.target.closest("button")?.dataset.a;
       if (a === "select") { el.classList.toggle("select"); e.target.classList.toggle("on"); }
+      else if (a === "history") showHistory(!el.classList.contains("history-open"));
       else if (a === "look") { look.hidden = !look.hidden; e.target.classList.toggle("on", !look.hidden); }
       else if (a === "method") { methRow.hidden = !methRow.hidden; e.target.classList.toggle("on", !methRow.hidden); }
       else if (a === "clear" && caseId != null && confirm("Delete this case and its Q&A history?")) {
@@ -691,15 +879,15 @@
     });
     sp.addEventListener("pointermove", (e) => {
       if (!sd) return;
-      split = clamp(((e.clientX - sd.left) / sd.width) * 100, 12, 88);
-      applySplit();
+      setSplit(((e.clientX - sd.left) / sd.width) * 100);
     });
     const endSplit = () => { if (sd) emit({ split }); sd = null; };
     sp.addEventListener("pointerup", endSplit);
     sp.addEventListener("pointercancel", endSplit);
 
-    return { handle, setOpacity, setTheme, setMethod, setTextSize, generate: runGenerate, typeNow, status, el, destroy() { el.remove(); style.remove(); window.removeEventListener("resize", applyRect); } };
+    return { handle, setOpacity, setTheme, setMethod, setTextSize, setSplit, generate: runGenerate, typeNow, status, el, destroy() { el.remove(); style.remove(); window.removeEventListener("resize", applyRect); } };
   }
 
-  window.VCPanel = { create };
+  if (typeof module !== "undefined") module.exports = { conversationText, conversationFile };
+  else window.VCPanel = { create, conversationText };
 })();

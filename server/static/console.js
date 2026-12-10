@@ -2,7 +2,7 @@ const $ = id => document.getElementById(id);
 let me, ws, signup = false, pinned = false, selected = null, latest = null;
 let viewVersion = 0, eventsDuringLoad = null, listVersion = 0;
 const panel = VCPanel.create({
-  root: $("panel").attachShadow({mode: "open"}), mode: "embedded", opacity: 1,
+  root: $("panel").attachShadow({mode: "open"}), mode: "embedded", reader: true, opacity: 1,
   onGenerate: case_id => api("/api/generate", "POST", {case_id}),
 });
 
@@ -11,7 +11,12 @@ function message(id, text = "", error = false) {
   $(id).classList.toggle("err", error);
 }
 
+// While an administrator is viewing another account, its id. User-scoped calls (cases, ask,
+// typing, generate) carry ?as=<id> so the server runs them as that account; admin and self calls do not.
+let actAs = null;
+const userScoped = path => /^\/api\/(cases|ask|type|generate|clear|sentences|mode)(\/|\?|$)/.test(path);
 async function api(path, method = "GET", data) {
+  if (actAs && userScoped(path)) path += (path.includes("?") ? "&" : "?") + "as=" + actAs;
   const response = await fetch(path, {method, headers: data ? {"Content-Type": "application/json"} : {},
     body: data === undefined ? undefined : JSON.stringify(data)});
   const result = await response.json().catch(() => ({}));
@@ -32,6 +37,18 @@ function action(id, output, run) {
   };
 }
 
+// This computer's device ID, sent with sign-in and sign-up so the service knows whether this computer is one the
+// account may use. The extension in this Chrome shares it: its site.js reads (or sets) the same key on this site.
+function deviceId() {
+  let id = localStorage.getItem("vcaDevice") || "";
+  if (!/^[A-Za-z0-9_-]{16,128}$/.test(id)) {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    id = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    localStorage.setItem("vcaDevice", id);
+  }
+  return id;
+}
+
 function authForm() {
   $("authTitle").textContent = $("authSubmit").textContent = signup ? "Sign up" : "Sign in";
   $("authSwitch").textContent = signup ? "Back to sign in" : "Create an account";
@@ -42,9 +59,10 @@ $("authForm").onsubmit = async event => {
   event.preventDefault();
   $("authSubmit").disabled = true;
   try {
-    let result = await api(signup ? "/api/signup" : "/api/login", "POST", {username: $("username").value, password: $("password").value});
+    let result = await api(signup ? "/api/signup" : "/api/login", "POST",
+      {username: $("username").value, password: $("password").value, device: deviceId()});
     $("password").value = "";
-    // An account that needs the administrator's approval for each sign-in waits here until it is given.
+    // A computer the account has not used before waits here until the administrator allows it.
     const ticket = result.ticket;   // Only the first answer has it.
     while (result.waiting) {
       message("authMsg", result.message || "Waiting for the administrator to allow this sign-in…");
@@ -100,6 +118,7 @@ async function modelSettings() {
     message("translateStatus", !m.translate ? "Translation turned off" : m.translate === m.translate_loaded
       ? "Loaded · " + m.translate : "Selected · " + m.translate + " · loads on first use");
     $("cps").value = m.cps ?? 12;
+    $("casual").checked = !!m.casual;
     $("voice").value = m.voice || "kokoro-82m";
     message("voiceStatus", !m.voice ? "Voice turned off" : m.voice_loaded ? "Loaded · Kokoro 82M"
       : "Selected · Kokoro 82M · " + (m.voice_downloaded ? "loads on first use" : "downloads 354 MB on first use"));
@@ -109,13 +128,15 @@ let llmModels = [], savedLlm = "";
 // Every model in one list, grouped by where it answers from, with the saved model selected.
 function showLlm() {
   const source = name => name.startsWith("claude-code:") ? "Claude Code"
+    : name.startsWith("codex:") ? "ChatGPT (Codex)"
     : name.includes(" - ") ? name.split(" - ")[0] : "LLM endpoint";
   const names = savedLlm && !llmModels.includes(savedLlm) ? [...llmModels, savedLlm] : llmModels;
   const groups = new Map();
   for (const name of names) {
     if (!groups.has(source(name))) groups.set(source(name), Object.assign(document.createElement("optgroup"), {label: source(name)}));
     // The group names the source, so each option shows only the model.
-    const label = name.replace(/^claude-code:/, "").split(" - ").slice(name.includes(" - ") ? 1 : 0).join(" - ");
+    const label = name === "codex:default" ? "GPT · account default"
+      : name.replace(/^(claude-code|codex):/, "").split(" - ").slice(name.includes(" - ") ? 1 : 0).join(" - ");
     groups.get(source(name)).append(new Option(llmModels.includes(name) ? label : label + " · not available now", name));
   }
   $("llm").replaceChildren(new Option("Automatic · first model of the endpoint", ""), ...groups.values());
@@ -123,6 +144,7 @@ function showLlm() {
 }
 async function listModels() {
   llmModels = (await api("/api/models/llm")).models;
+  $("connectGpt").hidden = llmModels.includes("codex:default");
   showLlm();
   showLearnModels(llmModels);
   return llmModels;
@@ -159,12 +181,64 @@ action("saveTyping", "typingStatus", async () => {
   await api("/api/models", "PUT", {cps}); await modelSettings();
   message("typingStatus", cps ? "Typing goes like a person at " + cps + " keys per second" : "Typing puts the text in all at once");
 });
+$("casual").onchange = async () => {
+  const casual = $("casual").checked;
+  $("casual").disabled = true;
+  message("casualStatus");
+  try {
+    await api("/api/models", "PUT", {casual});
+    message("casualStatus", casual ? "Typing is casual now: sometimes lowercase, no apostrophes, no last period."
+      : "Typing types the text as written.");
+  } catch (err) { $("casual").checked = !casual; message("casualStatus", err.message, true); }
+  finally { $("casual").disabled = false; }
+};
 action("saveAudioEvery", "modelMsg", async () => {
   const value = $("audioEvery").valueAsNumber;
   if (!Number.isInteger(value) || value < 0 || value > 3000) throw new Error("Enter a whole number of milliseconds from 0 to 3000");
   await api("/api/models", "PUT", {audio_every: value}); await modelSettings();
   message("modelMsg", value ? "Call audio is sent every " + value + " ms" : "Call audio is sent at once");
 });
+// Hand a downloaded zip to the browser as a file save.
+function downloadZip(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = Object.assign(document.createElement("a"), {href: url, download: filename});
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+// POST to an operator endpoint that answers with a stamped extension zip (not JSON) and save it.
+// The session cookie authenticates; a failure answers JSON {error}.
+async function operatorBuild(path, data) {
+  const response = await fetch(path, {method: "POST", headers: data ? {"Content-Type": "application/json"} : {},
+    body: data ? JSON.stringify(data) : undefined});
+  if (!response.ok) {
+    if (response.status === 401 && me) location.reload();
+    const result = await response.json().catch(() => ({}));
+    throw new Error(result.error || response.statusText);
+  }
+  downloadZip(await response.blob(), "video-chat-extension.zip");
+}
+action("createOperator", "operatorMsg", async () => {
+  const name = $("operatorName").value.trim();
+  if (!name) throw new Error("Type the operator's name first");
+  const password = $("operatorPassword").value;
+  await operatorBuild("/api/admin/operators", password ? {name, password} : {name});
+  $("operatorName").value = $("operatorPassword").value = "";
+  message("operatorMsg", "Created " + name + ". Their build is downloading; send them the zip.");
+  await refreshUsers(true);
+});
+// This account's own extension build, from the top bar: it signs in as this account. A new download revokes the
+// previous one. Always the signed-in account, never one an administrator is viewing (no ?as=).
+$("downloadMine").onclick = async () => {
+  const button = $("downloadMine");
+  button.disabled = true; button.className = ""; button.title = "";
+  try {
+    await operatorBuild("/api/me/extension");
+    button.className = "done"; button.title = "Downloaded. Unzip it and load it in Chrome; an earlier build stopped working.";
+  } catch (err) { button.className = "failed"; button.title = err.message; }
+  finally { button.disabled = false; }
+};
 action("saveEndpoint", "modelMsg", async () => {
   await api("/api/models", "PUT", {endpoint: $("endpoint").value.trim()}); await modelSettings();
   llmModels = []; showLlm(); await listModels(); message("modelMsg", "Endpoint saved");
@@ -172,11 +246,28 @@ action("saveEndpoint", "modelMsg", async () => {
 action("listLlm", "modelMsg", async () => {
   const names = await listModels(); message("modelMsg", names.length + " models available");
 });
+action("connectGpt", "gptStatus", async () => {
+  try {
+    let login = await api("/api/models/codex/login", "POST");
+    while (!login.connected && login.code) {
+      $("gptCode").textContent = login.code;
+      $("gptLogin").hidden = false;
+      await new Promise(resolve => setTimeout(resolve, 3000));
+      login = await api("/api/models/codex/login");
+    }
+    if (!login.connected) throw new Error("ChatGPT sign-in ended. Click Connect ChatGPT to try again.");
+    $("gptLogin").hidden = true;
+    message("gptStatus", "Checking the connection with a short GPT request…");
+    await api("/api/models/codex/check", "POST");
+    await listModels();
+    message("gptStatus", "ChatGPT connected. Choose a GPT model to use it.");
+  } finally {
+    $("gptCode").textContent = "";
+    $("gptLogin").hidden = true;
+  }
+});
 action("saveLlm", "modelMsg", async () => {
   await api("/api/models", "PUT", {llm: $("llm").value}); savedLlm = $("llm").value; message("modelMsg", "Model saved");
-});
-action("saveProfile", "profileMsg", async () => {
-  await api("/api/profile", "PUT", {profile: $("profile").value}); message("profileMsg", "Saved");
 });
 
 async function refreshCases() {
@@ -209,14 +300,11 @@ action("deleteCase", "qaMsg", async () => {
     await api("/api/cases/" + selected, "DELETE");
   }
 });
-// The browser extension, when it is signed in to this account, opens its own Q&A window: a window with no
-// address bar, which a web page cannot open. Without it, this page opens one of its own.
-$("open").onclick = async () => {
+// The Q&A window opens in this browser, on the computer showing the website, not on the one with the extension.
+$("open").onclick = () => {
   message("qaMsg");
-  const done = await api("/api/window", "POST").catch(() => ({}));
-  if (done.opened) { message("qaMsg", "Opened in the Chrome extension's own window."); return; }
   if (!window.open("/panel", "vc-qa", "popup=yes,width=900,height=440"))
-    message("qaMsg", "The browser blocked the window. Allow pop-ups for this site, or open the Chrome extension's window.", true);
+    message("qaMsg", "The browser blocked the window. Allow pop-ups for this site.", true);
 };
 action("newCase", "qaMsg", async () => {
   const {case_id} = await api("/api/cases", "POST");
@@ -296,10 +384,13 @@ for (const [type, on] of [["dragenter", true], ["dragover", true], ["dragleave",
 }
 function showLearnModels(names) {
   const keep = $("learnModel").value;
-  const label = name => name.startsWith("claude-code:") ? "Claude Code · " + name.slice(12) : name;
   $("learnModel").replaceChildren(new Option("Same model as answers", ""),
-    ...names.map(name => new Option(label(name), name)));
+    ...names.map(name => new Option(modelLabel(name), name)));
   $("learnModel").value = names.includes(keep) ? keep : "";
+}
+function modelLabel(name) {
+  if (name === "codex:default") return "ChatGPT · account default";
+  return name.replace(/^codex:/, "ChatGPT · ").replace(/^claude-code:/, "Claude Code · ");
 }
 let lessonsVersion = 0, learningAvailable = true;
 async function refreshLessons() {
@@ -315,12 +406,17 @@ async function refreshLessons() {
     const title = document.createElement("b");
     title.textContent = item.title || item.source;
     const summary = document.createElement("span");
-    summary.className = "sum " + item.status + (item.used === false ? " unused" : "");
-    summary.textContent = item.status === "learning" ? "Learning…"
-      : item.status === "failed" ? "Not learned: " + item.error
-      : item.summary + (item.used === false ? " · Not used in answers: newer items fill the 12,000-character limit. Delete some to use it." : "");
+    summary.className = "sum " + item.status;
+    if (item.status === "failed") {
+      const error = item.error === "TimeoutError" ? "The analysis model timed out." : item.error;
+      summary.textContent = "Learning failed. " + error + " Add the source again to retry.";
+    } else if (item.status === "ready") {
+      summary.textContent = "Ready for answers. " + (item.error ? "Using source passages. " + item.error : item.summary);
+    } else {
+      summary.textContent = "Learning…";
+    }
     const meta = document.createElement("small");
-    meta.textContent = fmt.format(new Date(item.created * 1000)) + " · " + (item.model ? item.model.replace(/^claude-code:/, "Claude Code · ") : "automatic model");
+    meta.textContent = fmt.format(new Date(item.created * 1000)) + " · " + (item.model ? modelLabel(item.model) : "automatic model");
     if (item.source && item.source !== item.title) meta.textContent += " · " + item.source;
     text.append(title, summary, meta);
     const remove = document.createElement("button");
@@ -363,8 +459,87 @@ $("askForm").onsubmit = async e => {
   catch (err) { message("qaMsg", err.message, true); }
 };
 
+// Typing (F8): the browser extension signed in to this account types the question box's text, like a
+// person, into the text box last used on a page in its browser. F8 again or Esc stops it. The end of the
+// run comes back as a typing_done event.
+let typingRun = null, typingBusy = false, typingTimer = null;
+const typingEnded = new Map();   // run -> result, for an end that arrives before /api/type has answered.
+function showTyping(run) {
+  typingRun = run;
+  clearTimeout(typingTimer);
+  $("typeAsk").classList.toggle("on", !!run);
+  $("typeAsk").firstChild.textContent = run ? "Stop typing" : "Typing";
+}
+function typingDone(run, result = {}) {
+  if (run !== typingRun) {
+    typingEnded.set(run, result);
+    if (typingEnded.size > 20) typingEnded.delete(typingEnded.keys().next().value);
+    return;
+  }
+  showTyping(null);
+  if (result.error) message("qaMsg", result.error, true);
+  else if (result.ok) { $("ask").value = ""; message("qaMsg", "Typed."); }
+  else if (result.stopped) message("qaMsg", "Typing stopped" + (result.left ? ", " + result.left + " characters left. Press Typing again to go on." : "."));
+  else message("qaMsg");
+}
+async function typeAsk() {
+  if (typingBusy) return;
+  if (typingRun) {   // Pressed again while typing: stop.
+    const run = typingRun;
+    await api("/api/type", "POST", {stop: true}).catch(err => message("qaMsg", err.message, true));
+    if (typingRun === run) typingTimer = setTimeout(() => showTyping(null), 3000);   // In case the end never comes back.
+    return;
+  }
+  const text = $("ask").value.trim();
+  if (!text) { message("qaMsg", "Type a question first.", true); $("ask").focus(); return; }
+  typingBusy = true; message("qaMsg");
+  try {
+    const {run} = await api("/api/type", "POST", {text});
+    showTyping(run);
+    message("qaMsg", "Typing in the browser with the extension…");
+    if (typingEnded.has(run)) { const result = typingEnded.get(run); typingEnded.delete(run); typingDone(run, result); }
+  } catch (err) { message("qaMsg", err.message, true); }
+  finally { typingBusy = false; }
+}
+$("typeAsk").addEventListener("mousedown", e => e.preventDefault());   // The question box keeps the focus.
+$("typeAsk").onclick = typeAsk;
+document.addEventListener("keydown", e => {
+  if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !me) return;
+  if (e.key === "F8") { e.preventDefault(); typeAsk(); }
+  else if (e.key === "Escape" && typingRun) typeAsk();
+});
+
+// How many sentences an answer has: the account's own setting, the same in the extension and the Q&A window.
+$("sentences").onchange = async () => {
+  const sentences = +$("sentences").value;
+  $("sentences").disabled = true;
+  message("qaMsg");
+  try {
+    await api("/api/sentences", "PUT", {sentences});
+    me.sentences = sentences;
+    message("qaMsg", "Answers have " + sentences + " sentence" + (sentences > 1 ? "s" : "") + " from the next one on.");
+  } catch (err) { $("sentences").value = String(me.sentences ?? 3); message("qaMsg", err.message, true); }
+  finally { $("sentences").disabled = false; }
+};
+
+// How deeply the model thinks before answering: the account's own setting, used everywhere its answers run.
+const EFFORT_LABEL = {low: "Low — no thinking, fastest", medium: "Medium", high: "High"};
+$("effort").onchange = async () => {
+  const effort = $("effort").value;
+  $("effort").disabled = true;
+  message("qaMsg");
+  try {
+    await api("/api/effort", "PUT", {effort});
+    me.effort = effort;
+    message("qaMsg", "Depth of thinking is now " + (EFFORT_LABEL[effort] || effort) + " from the next answer on.");
+  } catch (err) { $("effort").value = me.effort ?? "low"; message("qaMsg", err.message, true); }
+  finally { $("effort").disabled = false; }
+};
+
 async function eventUpdate(ev) {
   if (ev.mode) me.mode = ev.mode;
+  if (Number.isInteger(ev.sentences)) { me.sentences = ev.sentences; $("sentences").value = String(ev.sentences); }
+  if (ev.effort) { me.effort = ev.effort; $("effort").value = ev.effort; }
   if (ev.type === "state") {
     latest = ev.case_id;
     if (!pinned || latest === selected) {
@@ -374,6 +549,8 @@ async function eventUpdate(ev) {
       pinned = false; selected = latest; panel.handle({...ev, mode: me.mode});
     }
     await refreshCases();
+  } else if (ev.type === "typing_done") {
+    typingDone(ev.run, ev.result);
   } else if (ev.type === "knowledge") {
     await refreshLessons();
   } else if (ev.type === "case_deleted") {
@@ -389,7 +566,7 @@ async function eventUpdate(ev) {
   }
 }
 function connect() {
-  ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws/events");
+  ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws/events" + (actAs ? "?as=" + actAs : ""));
   ws.onopen = () => { $("connection").textContent = "Online"; $("connection").classList.add("online"); };
   ws.onmessage = e => eventUpdate(JSON.parse(e.data)).catch(err => message("qaMsg", err.message, true));
   ws.onclose = async () => {
@@ -399,70 +576,246 @@ function connect() {
   };
 }
 
+const stamp = new Intl.DateTimeFormat(undefined, {dateStyle: "short", timeStyle: "short"});
+
+// "View as": the administrator works inside another account. The Questions & answers card, and the live
+// event stream, switch to that account (api() and connect() add ?as=<id>), so every button there — New,
+// Delete, Ask, Typing — acts on it. Return goes back.
+function reconnectEvents() {
+  if (ws) { try { ws.onclose = null; ws.close(); } catch {} }
+  connect();
+}
+function enterView(user) {
+  actAs = user.id;
+  selected = latest = null; pinned = false; eventsDuringLoad = null;
+  $("viewWho").textContent = user.label || user.username;
+  $("viewBanner").hidden = false;
+  document.body.classList.add("viewing");
+  reconnectEvents();   // the reconnected stream's first state event reloads the card for this account
+}
+function exitView() {
+  if (actAs == null) return;
+  actAs = null;
+  selected = latest = null; pinned = false; eventsDuringLoad = null;
+  $("viewBanner").hidden = true;
+  document.body.classList.remove("viewing");
+  reconnectEvents();
+}
+$("viewExit").onclick = exitView;
+
+// A status icon: green when connected, red when not. The words are in its label and tooltip, so colour is not
+// the only signal.
+const ICONS = {
+  globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z"/>',
+  puzzle: '<path d="M9 4h3a2 2 0 1 1 4 0h3v5a2 2 0 1 1 0 4v6h-5a2 2 0 1 0-4 0H4v-6a2 2 0 1 0 0-4V4z"/>',
+  computer: '<rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/>',
+};
+const dayStamp = new Intl.DateTimeFormat(undefined, {dateStyle: "short"});
+function icon(kind, on, what, extra = "") {
+  const span = document.createElement("span");
+  span.className = "icon " + (on ? "ok" : "off") + (extra ? " live" : "");
+  span.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true">' + ICONS[kind] + "</svg>";
+  const text = what + ": " + (on ? "connected" : "not connected") + (extra ? ", " + extra : "");
+  span.setAttribute("role", "img");
+  span.setAttribute("aria-label", text);
+  span.title = text;
+  return span;
+}
+
 async function refreshUsers(force) {
   // The list redraws every few seconds; not while a Sign-in menu in it is open.
-  if (!force && document.activeElement?.tagName === "SELECT" && $("users").contains(document.activeElement)) return;
+  if (!force && ["SELECT", "INPUT"].includes(document.activeElement?.tagName) && $("users").contains(document.activeElement)) return;
   const {users} = await api("/api/admin/users");
   const rows = users.map(user => {
     const row = document.createElement("tr");
-    row.insertCell().textContent = user.username;
-    row.insertCell().textContent = user.admin ? "Administrator" : user.status;
-    // Sign-in: without approval, or with the administrator's approval each time.
-    const each = row.insertCell();
-    if (user.admin) each.textContent = "Without approval";
-    else {
-      const pick = document.createElement("select");
-      pick.setAttribute("aria-label", "Sign-in of " + user.username);
-      pick.append(new Option("Without approval", "free"), new Option("Approval each time", "each"));
-      pick.value = user.approve_each ? "each" : "free";
-      pick.onchange = async () => {
-        const on = pick.value === "each";
-        if (on && !confirm(user.username + " is signed out now, and each sign-in from now on waits for your approval. Continue?")) {
-          pick.value = "free"; return;
-        }
-        try { await api("/api/admin/users/" + user.id, "PUT", {approve_each: on}); await refreshUsers(true); }
-        catch (err) { message("userMsg", err.message, true); pick.value = on ? "free" : "each"; }
+    // An operator row is named by its label (the display name). A human account, or the administrator,
+    // has a username.
+    const isOperator = !!user.operator && !user.admin;
+    const name = user.label || user.username || "";
+    const nameCell = row.insertCell();
+    if (isOperator) {
+      const input = document.createElement("input");
+      input.className = "devname"; input.value = name; input.maxLength = 64;
+      input.setAttribute("aria-label", "Name of this operator");
+      input.title = "Rename this operator: edit and press Enter";
+      input.onkeydown = e => { if (e.key === "Enter") input.blur(); else if (e.key === "Escape") { input.value = name; input.blur(); } };
+      input.onchange = async () => {
+        const label = input.value.trim();
+        if (!label || label === name) { input.value = name; return; }
+        try { await api("/api/admin/users/" + user.id, "PUT", {label}); await refreshUsers(true); }
+        catch (err) { message("userMsg", err.message, true); input.value = name; }
       };
-      each.append(pick);
-      // Sign-ins waiting for an answer right now.
+      nameCell.append(input);
+      nameCell.append(Object.assign(document.createElement("span"), {className: "optag", textContent: "Operator",
+        title: "A named operator with their own extension build"}));
+    } else nameCell.textContent = name;
+    const statusCell = row.insertCell();
+    statusCell.textContent = user.admin ? "Administrator" : user.status;
+    statusCell.className = "st " + (user.admin ? "approved" : user.status);
+    // Devices: the computers this account may sign in from, and sign-ins from new ones waiting for an answer.
+    // The administrator is never held by a device.
+    const devicesCell = row.insertCell();
+
+    // TODO luca
+    if (user.admin) devicesCell.textContent = "—";
+    else {
+      const list = document.createElement("div");
+      list.className = "devices";
+      for (const device of user.devices || []) {
+        const line = document.createElement("div");
+        line.className = "device";
+        line.append(icon("computer", device.connected, device.info || "Device"),
+          Object.assign(document.createElement("span"), {textContent: device.info || "Device"}),
+          Object.assign(document.createElement("small"), {textContent: "since " + dayStamp.format(new Date(device.first_seen * 1000))
+            + " · last " + stamp.format(new Date(device.last_seen * 1000))}));
+        const remove = document.createElement("button");
+        remove.textContent = "Delete";
+        remove.title = "Remove this device: it is signed out, and its next sign-in waits for you";
+        remove.onclick = async () => {
+          if (!confirm("Remove " + (device.info || "this device") + " from " + name + "'s devices? It is signed out now, and its next sign-in waits for your approval.")) return;
+          try { await api("/api/admin/users/" + user.id + "/devices/" + device.id, "DELETE"); await refreshUsers(true); }
+          catch (err) { message("userMsg", err.message, true); }
+        };
+        line.append(remove);
+        list.append(line);
+      }
+      if (!list.childElementCount) list.append(Object.assign(document.createElement("small"), {textContent: "No devices yet"}));
+      devicesCell.append(list);
       for (const ask of user.sign_ins || []) {
         const line = document.createElement("div");
         line.className = "signin";
         const from = {extension: "Chrome extension", desktop: "Windows app", website: "website"}[ask.client] || ask.client;
         line.append(Object.assign(document.createElement("span"), {
-          textContent: "Wants to sign in · " + from + " · " + new Date(ask.since * 1000).toLocaleTimeString(),
-          title: ask.address ? "From " + ask.address : ""}));
+          textContent: "New device wants to sign in · " + from + (ask.info ? " · " + ask.info : "") + " · "
+            + new Date(ask.since * 1000).toLocaleTimeString()}));
         for (const [label, allow] of [["Allow", true], ["Deny", false]]) {
           const button = document.createElement("button");
           button.textContent = label;
           if (allow) button.className = "primary";
+          button.title = allow ? "Allow it and add this device to " + name + "'s devices" : "Refuse this sign-in";
           button.onclick = async () => {
             try { await api("/api/admin/sign-ins/" + ask.id, "PUT", {allow}); await refreshUsers(true); }
             catch (err) { message("userMsg", err.message, true); await refreshUsers(true); }
           };
           line.append(button);
         }
-        each.append(line);
+        devicesCell.append(line);
       }
     }
-    for (const value of [user.online ? "Online" : "Offline", user.extension]) row.insertCell().textContent = value;
+    // Connected: the website and the extension, green when connected and red when not.
+    const live = row.insertCell();
+    live.append(icon("globe", user.website, "Website"),
+      icon("puzzle", user.extension !== "offline", "Extension", user.extension === "listening" ? "listening to a call" : ""));
+    // Start support and new devices: at once after the password (Automatic), or also waiting for the administrator.
+    const support = row.insertCell();
+    support.className = "support";
+    if (user.admin) support.textContent = "Automatic";
+    else {
+      const choice = document.createElement("select");
+      choice.setAttribute("aria-label", "Start support for " + name);
+      choice.title = "After the password, Start support and sign-ins from new devices go ahead at once or wait for you to allow them";
+      for (const [value, label] of [["auto", "Automatic"], ["approval", "Admin approval"]])
+        choice.append(new Option(label, value, false, (value === "approval") === !!user.support_approval));
+      choice.onchange = async () => {
+        try { await api("/api/admin/users/" + user.id, "PUT", {support_approval: choice.value === "approval"}); }
+        catch (err) { message("userMsg", err.message, true); }
+        choice.blur(); await refreshUsers(true);
+      };
+      support.append(choice);
+    }
+    for (const ask of user.support_asks || []) {
+      const line = document.createElement("div");
+      line.className = "signin supportask";
+      line.append(Object.assign(document.createElement("span"), {
+        textContent: "Wants to start support · " + new Date(ask.since * 1000).toLocaleTimeString()}));
+      for (const [label, allow] of [["Allow", true], ["Deny", false]]) {
+        const button = document.createElement("button");
+        button.textContent = label;
+        if (allow) button.className = "primary";
+        button.title = allow ? "Let " + name + " start support now" : "Refuse this Start support";
+        button.onclick = async () => {
+          try { await api("/api/admin/support-asks/" + ask.id, "PUT", {allow}); }
+          catch (err) { message("userMsg", err.message, true); }
+          await refreshUsers(true);
+        };
+        line.append(button);
+      }
+      support.append(line);
+    }
     const controls = row.insertCell();
     // Awaiting approval: approve or decline. Approved or declined: Cancel undoes that, and the account
     // awaits approval again (an approved one is signed out at once).
-    const actions = user.admin ? [] : user.status === "pending" ? [["Approve", "approved"], ["Decline", "declined"]]
-      : [["Cancel", "pending", user.status === "approved" ? "Cancel the approval: " + user.username + " is signed out and awaits approval again"
-        : "Cancel the decline: " + user.username + " awaits approval again"]];
+    // Operators are approved when created and are removed with Delete, not approved or declined.
+    const actions = user.admin || isOperator ? [] : user.status === "pending" ? [["Approve", "approved"], ["Decline", "declined"]]
+      : [["Cancel", "pending", user.status === "approved" ? "Cancel the approval: " + name + " is signed out and awaits approval again"
+        : "Cancel the decline: " + name + " awaits approval again"]];
     for (const [label, status, title] of actions) {
       const button = document.createElement("button");
       button.textContent = label;
+      if (status === "approved") button.className = "primary";
       if (title) button.title = title;
       button.onclick = async () => {
-        if (status === "pending" && user.status === "approved"
-            && !confirm("Cancel the approval of " + user.username + "? The account is signed out and awaits approval again.")) return;
+        if (user.status === "approved" && status === "pending"
+            && !confirm("Take back the approval of " + name + "? It is signed out and awaits approval again.")) return;
+        if (user.status === "approved" && status === "declined"
+            && !confirm("Decline " + name + "? It is signed out and cannot start support again.")) return;
         try { await api("/api/admin/users/" + user.id, "PUT", {status}); await refreshUsers(true); }
         catch (err) { message("userMsg", err.message, true); }
       };
       controls.append(button);
+    }
+    // Work inside this account: its Questions & answers open in the card below.
+    const view = document.createElement("button");
+    view.textContent = "View";
+    view.title = "Open " + name + "'s questions & answers below, and act as them";
+    view.onclick = () => enterView(user);
+    controls.append(view);
+    // Reset an account's password (for an operator, the one asked at Start support). Not the administrator's own.
+    if (!user.admin) {
+      const reset = document.createElement("button");
+      reset.textContent = "Reset password";
+      reset.title = "Set a new password for " + user.username + " (they are signed out)";
+      reset.onclick = async () => {
+        const pw = prompt("New password for " + user.username + ". They are signed out and must use it next time.");
+        if (pw == null) return;
+        try { await api("/api/admin/users/" + user.id, "PUT", {password: pw}); message("userMsg", "Password reset for " + user.username + "."); }
+        catch (err) { message("userMsg", err.message, true); }
+      };
+      controls.append(reset);
+    }
+    // Replace an operator's build: a fresh stamped zip downloads, the old one stops working and they are signed out.
+    if (isOperator) {
+      const rotate = document.createElement("button");
+      rotate.textContent = "Rotate build";
+      rotate.title = "New build for " + name + ": the current one stops working";
+      rotate.onclick = async () => {
+        if (!confirm("Rotate the build for " + name + "? The current build stops working and you must install the new one.")) return;
+        rotate.disabled = true;
+        try {
+          await operatorBuild("/api/admin/operators/" + user.id + "/rotate");
+          message("userMsg", "Rotated the build for " + name + ". The new build is downloading.");
+          await refreshUsers(true);
+        } catch (err) { message("userMsg", err.message, true); }
+        finally { rotate.disabled = false; }
+      };
+      controls.append(rotate);
+    }
+    // Remove any account except the administrator's, with its sessions and everything stored for it: an operator,
+    // a human account, or a row left from the removed device sign-in.
+    if (!user.admin) {
+      const del = document.createElement("button");
+      del.textContent = "Delete";
+      del.title = "Remove " + name + " with everything stored for it";
+      del.onclick = async () => {
+        if (!confirm("Delete " + name + "? " + (isOperator ? "They are signed out, and their questions and answers are deleted. Their build stops working."
+          : "It is signed out, and its questions, answers and learned material are deleted."))) return;
+        try {
+          await api("/api/admin/users/" + user.id, "DELETE");
+          if (actAs === user.id) exitView();
+          await refreshUsers(true);
+        } catch (err) { message("userMsg", err.message, true); }
+      };
+      controls.append(del);
     }
     return row;
   });
@@ -472,6 +825,9 @@ async function refreshUsers(force) {
   try { me = await api("/api/me"); } catch { $("auth").hidden = false; return; }
   $("identity").hidden = $("workspace").hidden = false;
   $("who").textContent = me.username;
+  $("downloadMine").hidden = !!me.operator;   // An operator's build comes from the administrator.
+  $("sentences").value = String(me.sentences ?? 3);
+  $("effort").value = me.effort ?? "low";
   minimizers();
   connect();
   refreshLessons().catch(() => {
@@ -480,21 +836,18 @@ async function refreshUsers(force) {
     message("learnMsg", "Restart the service to turn on learning.", true);
   });
   api("/api/models/llm").then(r => showLearnModels(r.models)).catch(() => showLearnModels([]));
-  api("/api/profile").then(r => $("profile").value = r.profile).catch(err => message("profileMsg", err.message, true));
   api("/api/downloads").then(d => {
     const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + " KB" : Math.round(n / 1e6) + " MB";
-    $("downloadNone").textContent = "No STT · " + size(d.none.bytes) + " ↓";
-    $("downloadSmall").textContent = "Small STT · " + size(d.small.bytes) + " ↓";
-    message("downloadMsg", "No STT: the service device turns speech into text. Small STT adds speech-to-text in the browser"
-      + (d.small.models.length ? " (" + d.small.models.join(", ") + ")." : ". It is not installed on this server yet."));
-    $("downloadSmall").hidden = !d.small.models.length;
-    if (d.windows) {  // Sent to the administrator only.
+    if (d.windows) {  // Sent to the administrator only. The Windows card is the only part of this reply used.
       $("windows").hidden = false;
       $("downloadWindows").textContent = "Windows · " + size(d.windows.bytes) + " ↓";
+      message("windowsMsg", d.windows.built
+        ? "A standalone app. Unzip it on Windows and run VideoChatAssistant.exe. No Python needed."
+        : "Unzip it on Windows, run install.bat, then start.bat. Needs Python 3.10 to 3.13 from python.org.");
     }
   }).catch(() => {});
   if (me.admin) {   // Only administrators manage models and see other users.
-    $("models").hidden = $("admin").hidden = false;
+    $("models").hidden = $("admin").hidden = $("service").hidden = false;
     modelSettings().catch(err => message("modelMsg", err.message, true));
     listModels().catch(err => message("modelMsg", err.message, true));
     const refresh = () => refreshUsers().catch(err => message("userMsg", err.message, true));

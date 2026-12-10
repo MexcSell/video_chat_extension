@@ -4,7 +4,7 @@
 <script src="/panel-ui.js" defer></script><script src="/console.js" defer></script></head>
 <body>
 <header><div class="wrap mast"><h1><img class="mark" src="/favicon.ico" alt=""> Video Chat Assistant</h1>
-<div class="identity" id="identity" hidden><span id="connection" class="status">Connecting</span><b id="who"></b><button id="logout">Sign out</button></div></div></header>
+<div class="identity" id="identity" hidden><span id="connection" class="status">Connecting</span><button id="downloadMine" hidden>Download my extension</button><b id="who"></b><button id="logout">Sign out</button></div></div></header>
 <main class="wrap">
 <section id="auth" class="card auth" hidden><h2 id="authTitle">Sign in</h2>
 <form id="authForm"><label>Username<input id="username" required maxlength="64" autocomplete="username"></label>
@@ -25,33 +25,36 @@
 <label>English text → English voice<select id="voice"><option value="kokoro-82m">Kokoro 82M · kokoro-82m</option></select></label>
 <div class="actions"><button id="loadVoice">Load model</button><button id="unloadVoice">Unload</button></div><small id="voiceStatus"></small>
 <label>Typing speed (keys per second)<input id="cps" type="number" min="0" max="30" step="1" inputmode="numeric"></label>
-<div class="actions"><button id="saveTyping">Save</button></div><small id="typingStatus" role="status">The Windows app and the extension's Typing follow this setting. From 0 to 30 keys per second; 0 puts the text in all at once.</small></div>
+<div class="actions"><button id="saveTyping">Save</button></div><small id="typingStatus" role="status">The Windows app and the extension's Typing follow this setting. From 0 to 30 keys per second; 0 puts the text in all at once.</small>
+<label class="check"><input type="checkbox" id="casual"> Type casually, as people do in a chat</label><small id="casualStatus" role="status">The extension's Typing now and then starts a sentence lowercase, writes "i", leaves out apostrophes ("dont", "im") and the last period, and leaves out ** and ` marks. Some messages stay as written.</small></div>
 <hr><label>LLM endpoint<input id="endpoint" type="url" spellcheck="false"></label><button id="saveEndpoint">Save endpoint</button>
 <label>LLM model<select id="llm"></select></label>
-<div class="actions"><button id="saveLlm">Save model</button><button id="listLlm">Refresh list</button></div><small id="modelMsg" role="status"></small></section>
-<section id="extension" class="card"><h3>Chrome extension</h3><p>Unzip the download and choose <b>Load unpacked</b> in Chrome’s extension developer mode.</p>
-<a class="button" id="downloadNone" href="/download/extension.zip?speech=none" download>No STT ↓</a>
-<a class="button" id="downloadSmall" href="/download/extension.zip?speech=small" download>Small STT ↓</a>
-<small id="downloadMsg">No STT: the service device turns speech into text. Small STT adds speech-to-text in the browser.</small></section>
+<div class="actions"><button id="saveLlm">Save model</button><button id="listLlm">Refresh list</button><button id="connectGpt">Connect ChatGPT</button></div><small id="modelMsg" role="status"></small>
+<div id="gptLogin" hidden>Open <a href="https://auth.openai.com/codex/device" target="_blank" rel="noopener noreferrer">ChatGPT device sign-in</a> and enter <strong id="gptCode"></strong> to let approved accounts use this plan.</div>
+<small id="gptStatus" role="status"></small></section>
+<section id="service" class="card" hidden><h3>Operators</h3><p>Each operator gets their own extension build, stamped with their name and sign-in. Create one, then send them the download. Rotate build replaces it: the old build stops working.</p>
+<label>Add operator<input id="operatorName" maxlength="64" autocomplete="off" placeholder="Name"></label>
+<label>Their password<input id="operatorPassword" type="password" maxlength="256" autocomplete="new-password" placeholder="Asked at Start support"></label>
+<div class="actions"><button id="createOperator" class="primary">Create &amp; download</button></div><small id="operatorMsg" role="status"></small></section>
 <section id="windows" class="card" hidden><h3>Windows app</h3><p>Turns your speech into English, then types it into the box you are in or speaks it with an English voice. Shown to administrators only.</p>
 <a class="button" id="downloadWindows" href="/download/windows.zip" download>Windows ↓</a>
 <small id="windowsMsg">Unzip it on Windows, run <b>install.bat</b>, then <b>start.bat</b>. Needs Python 3.10 to 3.13 from python.org.</small></section>
-<section id="profileCard" class="card"><h3>Your profile</h3><label for="profile">Facts to use in your answers</label><textarea id="profile" maxlength="20000" rows="5"></textarea><button id="saveProfile">Save profile</button><small id="profileMsg" role="status"></small></section>
 </aside><div class="right">
+<section id="admin" class="card" hidden><div class="cardhead"><h3>Accounts</h3></div><div class="tablewrap"><table><thead><tr><th>Name</th><th>Status</th><th>Devices</th><th>Connected</th><th>Start support</th><th></th></tr></thead><tbody id="users"></tbody></table></div><small id="userMsg" role="status"></small></section>
+<div id="viewBanner" class="viewbar" hidden>Viewing <strong id="viewWho"></strong>'s account — the Questions &amp; answers below are theirs, and every button here acts on their account. <button id="viewExit" type="button">Return to my account</button></div>
 <section id="qa" class="card qa"><div class="cardhead"><h3>Questions &amp; answers</h3><div class="stack"><button id="open">Open window ↗</button><button id="newCase" title="Start a new conversation">New</button></div></div>
-<div class="casebar"><label>Video chat case<select id="cases"></select></label><button id="deleteCase">Delete case</button></div>
-<div id="panel"></div><form class="ask" id="askForm"><input id="ask" aria-label="Question" placeholder="Type a question…" maxlength="20000" required><button class="primary">Ask</button></form>
+<div class="casebar"><label>Video chat case<select id="cases"></select></label><label class="length" title="How many sentences an answer has. It applies to your account everywhere: the extension, the Q&amp;A window and this page.">Answer length<select id="sentences"><option value="1">1 sentence</option><option value="2">2 sentences</option><option value="3">3 sentences</option><option value="4">4 sentences</option><option value="5">5 sentences</option><option value="6">6 sentences</option><option value="7">7 sentences</option><option value="8">8 sentences</option><option value="9">9 sentences</option><option value="10">10 sentences</option><option value="11">11 sentences</option><option value="12">12 sentences</option><option value="13">13 sentences</option><option value="14">14 sentences</option><option value="15">15 sentences</option><option value="16">16 sentences</option><option value="17">17 sentences</option><option value="18">18 sentences</option><option value="19">19 sentences</option><option value="20">20 sentences</option><option value="21">21 sentences</option><option value="22">22 sentences</option><option value="23">23 sentences</option><option value="24">24 sentences</option><option value="25">25 sentences</option><option value="26">26 sentences</option><option value="27">27 sentences</option><option value="28">28 sentences</option><option value="29">29 sentences</option><option value="30">30 sentences</option></select></label><label class="length" title="How deeply the model thinks before answering. low is fastest and replies right away with no thinking; higher levels think more first. It applies to your account everywhere.">Depth of thinking<select id="effort"><option value="low">Low · fastest</option><option value="medium">Medium</option><option value="high">High</option></select></label><button id="deleteCase">Delete case</button></div>
+<div id="panel"></div><form class="ask" id="askForm"><input id="ask" aria-label="Question" placeholder="Type a question…" maxlength="20000" required><button type="button" id="typeAsk" class="typ" title="Type the question box's text into the page last used in the browser with the extension (F8 · F8 or Esc stops it)"><span>Typing</span> <kbd>F8</kbd></button><button class="primary">Ask</button></form>
 <small id="qaMsg" role="status"></small></section>
 <section id="learning" class="card"><div class="cardhead"><h3>Learning</h3></div>
-<p>Every answer is based on what is learned here. Only short notes are kept, never the files.</p>
+<p>Learn saves searchable passages for your answer prompt. Uploaded files are deleted after processing.</p>
 <ul id="lessons" class="lessons" aria-label="Learned"></ul>
 <form id="learnForm" class="learn">
 <textarea id="learnText" rows="3" maxlength="200000" aria-label="Material to learn" placeholder="Type or paste text, web addresses (one per line), or pictures. Drop files here."></textarea>
 <div id="learnFiles" class="chips"></div>
 <div class="learnbar"><label class="button attach">Add files<input type="file" id="learnFile" multiple hidden
-accept="image/*,video/*,audio/*,.pdf,.docx,.pptx,.xlsx,.odt,.odp,.ods,.txt,.md,.csv,.tsv,.json,.xml,.yaml,.yml,.html,.htm,.srt,.vtt,.mkv,.m4a,.opus"></label>
+accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.pptx,.xlsx,.odt,.odp,.ods,.txt,.md,.csv,.tsv,.json,.xml,.yaml,.yml,.html,.htm,.srt,.vtt,.mkv,.m4a,.opus"></label>
 <label class="pick">Analysis model<select id="learnModel"></select></label><button id="learn" class="primary">Learn</button></div></form>
 <small id="learnMsg" role="status"></small></section>
-<section id="admin" class="card" hidden><div class="cardhead"><h3>User management</h3></div><div class="tablewrap"><table><thead><tr><th>Username</th><th>Access</th><th>Sign-in</th><th>Connection</th><th>Extension</th><th></th></tr></thead><tbody id="users"></tbody></table></div><small id="userMsg" role="status"></small></section>
 </div></div></div>
 </main></body></html>

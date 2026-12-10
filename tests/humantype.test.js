@@ -91,3 +91,38 @@ test("the speed is keys per second: 12 unless given, and twice the keys go about
   assert.ok(twelve > 1000 / 12 * 0.6 && twelve < 1000 / 12 * 1.2, `a key every ${twelve} ms at 12 keys per second`);
   assert.ok(Math.abs(fast * 2 - twelve) <= 3, `${fast} ms at 24, ${twelve} ms at 12`);
 });
+
+const { casual } = require("../extension/humantype.js");
+const norm = s => s.toLowerCase().replace(/[.,'’]/g, "");   // What casual typing may change.
+
+test("casual typing changes only case, apostrophes, periods and commas, never the words", () => {
+  const texts = ["I'm sure. Don't worry about it, it's fine.", "Yeah, I think so.\nWe can talk tomorrow.",
+    "The API returned 404. Let's check the logs at 10.30.", "Honestly, that's what I'd do...", ...SAMPLES];
+  for (const text of texts)
+    for (let seed = 1; seed <= 300; seed++) {
+      const out = casual(text, { rng: mulberry32(seed) });
+      assert.strictEqual(norm(out), norm(text), `seed ${seed}: ${out}`);
+    }
+});
+
+test("casual typing is sometimes casual and sometimes as written", () => {
+  const text = "I'm sure. Don't worry about it.";
+  const outs = new Set(Array.from({ length: 200 }, (_, seed) => casual(text, { rng: mulberry32(seed + 1) })));
+  assert.ok(outs.has(text), "as written");
+  assert.ok([...outs].some(o => o.startsWith("i")), "a lowercase i");
+  assert.ok([...outs].some(o => /dont/.test(o)), "an apostrophe left out");
+  assert.ok([...outs].some(o => o.endsWith("it")), "the last period left out");
+});
+
+test("casual typing keeps what it must", () => {
+  for (let seed = 1; seed <= 300; seed++) {
+    const rng = mulberry32(seed);
+    assert.match(casual("The API is OK.", { rng }), /API is OK/, "capitals of acronyms");
+    assert.match(casual("We're here and we'll stay. John's car.", { rng }), /We['’]re|we['’]re/, "we're is not were");
+    assert.match(casual("We're here and we'll stay. John's car.", { rng }), /we['’]ll/, "we'll is not well");
+    assert.match(casual("We're here and we'll stay. John's car.", { rng }), /john['’]s/i, "possessives keep the apostrophe");
+    assert.match(casual("Wait for it...", { rng }), /\.\.\.$/, "an ellipsis");
+    assert.match(casual("Use version 2.", { rng }), /2\.$/, "a number's period");
+    assert.doesNotMatch(casual("We **really** want `status_code` here.", { rng }), /\*|`/, "markdown markers");
+  }
+});

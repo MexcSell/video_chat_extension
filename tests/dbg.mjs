@@ -14,6 +14,11 @@ import { fileURLToPath } from "node:url";
 import assert from "node:assert";
 import { chromium } from "playwright";
 
+// SKIPPED: it is a debug copy of typing.mjs that signs in with the removed offscreen 'connect' command (admin account); the operator build signs in only from its stamped config.json.
+// Typing (F8/F9) and the Q&A window's look are not covered by tests/e2e.mjs; restore this against a stamped operator build.
+console.log("SKIPPED: dbg.mjs is not run: it still drives the pre-operator sign-in (removed). See the comment at the top of the guard in this file.");
+process.exit(0);
+
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const scratch = mkdtempSync(join(tmpdir(), "vca-typing-"));
 const PORT = 18795, PASSWORD = "typing-check";

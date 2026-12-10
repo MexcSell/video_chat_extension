@@ -2,51 +2,56 @@ const $ = (id) => document.getElementById(id);
 const toBg = (msg) => chrome.runtime.sendMessage({ to: "bg", ...msg });
 const cmd = (c) => toBg({ type: "offscreen", cmd: c });
 let st = { connected: false, capturing: false };
-let models = { whisper: [], vosk: [] }, chosen = {}, helperUrl;
-// The download without speech-to-text ("No STT") has no models: the service device transcribes the
-// call tab's audio, so there is nothing to choose for Transcription or Call audio, and they are not shown.
-let noStt = false;
-const browserFlow = () => $("stt").value !== "server";
+let signedOutHere = false;   // The operator pressed Sign out in this popup: say so instead of "Connecting…".
+// The method is fixed for the operator build: the service transcribes this tab's audio. Nothing to choose.
 
-function setMsg(t, err) { $("msg").textContent = t || ""; $("msg").className = "msg" + (err ? " err" : ""); }
+function setMsg(t, err) { $("msg").textContent = t || ""; $("msg").className = "msg" + (err ? " err" : ""); $("msg").hidden = !t; }
 function describe() {
   if (st.waiting) setMsg(st.waiting);
   else if (st.error) setMsg(st.error, true);
-  else if (st.loading) setMsg("Loading the speech model…");
-  else if (st.uploading) setMsg("Listening to " + (st.source === "helper" ? "desktop audio" : "this tab")
-    + (st.engine ? " · " + st.engine + " in this browser"
-      : st.audioEvery > 0 ? " · Opus audio every " + st.audioEvery + " ms" : st.audioEvery === 0 ? " · Opus audio, sent at once" : ""));
+  else if (st.loading) setMsg("Loading…");
+  else if (st.uploading) setMsg("Listening to this tab"
+    + (st.audioEvery > 0 ? " · Opus audio every " + st.audioEvery + " ms" : st.audioEvery === 0 ? " · Opus audio, sent at once" : ""));
+  else if (st.signedIn) setMsg("Ready · the service transcribes this tab's audio");
+}
+
+// What replaces the screen when it cannot be used. "" is a normal in-between (connecting, or the service
+// unreachable): never shown as unprovisioned or revoked.
+function gateText() {
+  if (st.state === "unprovisioned") return ["This build is not provisioned — ask your administrator.", true];
+  if (st.state === "revoked") return ["This build was revoked — download a new one from the website, or ask your administrator.", true];
+  if (st.state === "waiting") return ["Waiting for the administrator to allow this sign-in… Open the website in this Chrome to use its approval.", false];
+  if (st.state === "denied") return ["The administrator did not allow this sign-in. Reopen this popup to ask again.", true];
+  if (!st.signedIn) {
+    if (signedOutHere) return ["Signed out. Reopen this popup to sign in again.", false];
+    return st.error ? [st.error, true] : ["Connecting…", false];
+  }
+  return ["", false];
 }
 
 function render() {
+  if (st.signedIn) signedOutHere = false;
+  const [gate, gateErr] = gateText();
+  const live = !gate;                          // Signed in: show the whole screen. Otherwise only the gate message.
+  $("gate").textContent = gate; $("gate").className = "msg" + (gateErr ? " err" : ""); $("gate").hidden = live;
   $("dot").className = "dot" + (st.capturing ? " live" : st.connected ? " ok" : "");
-  $("signForm").hidden = !!st.signedIn;
-  $("controls").hidden = $("account").hidden = !st.signedIn;
-  $("who").textContent = st.username || "";
+  $("opName").textContent = st.name || "…";
+  for (const id of ["who", "controls"]) $(id).hidden = !live;
+
+  $("msg").hidden = !live || !$("msg").textContent;
   $("mode").value = st.mode || "manual";
   $("mode").disabled = !!st.capturing;
-  if (st.capturing && st.stt) { $("stt").value = st.stt; $("source").value = st.source; }
-  for (const id of ["stt", "model", "source", "helperToken"]) $(id).disabled = !!st.capturing;
-  const kind = $("stt").value;
-  if ($("model").dataset.kind !== kind) {
-    $("model").dataset.kind = kind;
-    $("model").replaceChildren(...(models[kind] || []).map(m => new Option(m.id + " · " + Math.round(m.bytes / 1e6) + " MB", m.id)));
-    if (chosen[kind]) $("model").value = chosen[kind];
-    if (!$("model").value && $("model").options.length) $("model").selectedIndex = 0;
-  }
-  $("modelRow").hidden = kind === "server";
-  $("sttRow").hidden = $("sourceRow").hidden = noStt;
-  $("helperRow").hidden = noStt || $("source").value !== "helper";
+  // Enabled unless the session's events socket is still connecting.
   $("start").disabled = !st.connected && !st.capturing;
   $("start").textContent = st.capturing ? "Stop support" : "Start support";
   $("start").classList.toggle("on", st.capturing);
   $("overlay").disabled = false;
 }
 
-// Without speech-to-text, answers start on the Generate Answer button: the first time this extension
-// signs in, the account's answer generation is set to Manual. A choice made after that is kept.
+// The operator build has no browser speech-to-text, so answers start on the Generate Answer button: the first
+// time this extension signs in, the account's answer generation is set to Manual. A choice made after that is kept.
 async function manualFirst() {
-  if (!noStt || (await chrome.storage.local.get("manualSet")).manualSet) return;
+  if ((await chrome.storage.local.get("manualSet")).manualSet) return;
   if (st.mode !== "manual") {
     const r = await cmd({ type: "mode", mode: "manual" }).catch(err => ({ error: err.message }));
     if (r?.error) return;
@@ -61,129 +66,71 @@ async function activeTab() {
 }
 
 async function init() {
-  const cfg = await fetch("config.json").then(r => r.json()).catch(() => ({}));
-  const saved = await chrome.storage.local.get(["serverUrl", "opacity", "stt", "whisperModel", "voskModel", "source", "helperToken"]);
-  // The speech runtime and models ship inside the extension. Offer what is installed.
-  models = await fetch("models/index.json").then(r => r.json()).catch(() => models);
-  for (const option of $("stt").options) {
-    if (option.value !== "server" && !models[option.value]?.length) {
-      option.disabled = true; option.textContent += " · not installed";
-    }
-  }
-  chosen = { whisper: saved.whisperModel || cfg.whisperModel || "base.en", vosk: saved.voskModel };
-  const stt = saved.stt || cfg.stt || "server";
-  $("stt").value = models[stt]?.length ? stt : "server";
-  $("source").value = saved.source || "tab";
-  noStt = !Object.values(models).some(found => found?.length);
-  if (noStt) { $("stt").value = "server"; $("source").value = "tab"; }
-  $("helperToken").value = saved.helperToken || "";
-  helperUrl = cfg.helperUrl;
-  $("url").value = saved.serverUrl || cfg.serverUrl || "http://localhost:8790";
-  // The overlay's transparency, as its alpha: 100% is solid, 0% is completely transparent.
-  const alpha = Math.round((saved.opacity ?? 0.85) * 100);
-  $("opacity").value = alpha; $("opv").textContent = alpha + "%";
+  const saved = await chrome.storage.local.get(["opacity", "windowOpacity"]);
+  showOpacity(saved.opacity ?? saved.windowOpacity ?? 0.85);
+  render();                                    // "Connecting…" until the first status arrives.
+  // Opening the popup signs in with the packaged account (idempotent; returns at once when already signed in).
+  try { await cmd({ type: "login" }); } catch {}
   try { st = await cmd({ type: "status" }) || st; } catch {}
-  if (st.serverUrl) $("url").value = st.serverUrl;
   if (st.signedIn) await manualFirst();
   describe();
   render();
 }
 
-$("signForm").onsubmit = async e => {
-  e.preventDefault();
-  const signup = e.submitter?.value === "signup";
-  const url = $("url").value.trim().replace(/\/+$/, "");
-  const buttons = $("signForm").querySelectorAll("button");
-  buttons.forEach(b => b.disabled = true);
-  try {
-    const result = await cmd({type: signup ? "signup" : "connect", url, username: $("username").value, password: $("password").value});
-    if (!result?.ok) throw new Error(result?.error || "Connection failed");
-    await chrome.storage.local.set({serverUrl: url});
-    $("password").value = "";
-    st = await cmd({type: "status"});
-    if (!signup) await manualFirst();
-    setMsg(signup ? "Registration submitted. Awaiting administrator approval." : "Signed in");
-    render();
-  } catch (err) { setMsg(err.message, true); }
-  finally { buttons.forEach(b => b.disabled = false); }
-};
 $("disconnect").onclick = async () => {
-  const result = await cmd({type: "disconnect"});
-  st = await cmd({type: "status"}); setMsg(result?.error, !!result?.error); render();
+  signedOutHere = true;
+  const result = await cmd({type: "disconnect"}).catch(err => ({ error: err.message }));
+  try { st = await cmd({type: "status"}) || st; } catch {}
+  // A status event from the closing socket can arrive while signing out, signed in still, and clear the flag.
+  // Now that the sign-out has finished, say so.
+  signedOutHere = !st.signedIn;
+  setMsg(result?.error, !!result?.error); render();
 };
 $("mode").onchange = async () => {
   const result = await cmd({type: "mode", mode: $("mode").value});
   if (result?.error) setMsg(result.error, true);
   st = await cmd({type: "status"}); render();
 };
-$("profile").onclick = async () => {
-  const result = await cmd({type: "profile-get"});
-  if (!result || result.error) { setMsg(result?.error || "Could not load profile", true); return; }
-  $("profileText").value = result.profile;
-  $("profileMsg").textContent = "";
-  $("profileDialog").showModal();
-  $("profileText").focus();
-};
-$("cancelProfile").onclick = () => $("profileDialog").close();
-$("profileForm").onsubmit = async e => {
-  e.preventDefault(); $("saveProfile").disabled = true;
-  try {
-    const result = await cmd({type: "profile-save", profile: $("profileText").value});
-    if (!result?.ok) throw new Error(result?.error || "Could not save profile");
-    $("profileDialog").close(); setMsg("Profile saved");
-  } catch (err) { $("profileMsg").textContent = err.message; }
-  finally { $("saveProfile").disabled = false; }
-};
-
-$("stt").onchange = $("source").onchange = () => {
-  chrome.storage.local.set({ stt: $("stt").value, source: $("source").value });
+// Begin capturing the call: always the service's speech-to-text on this tab's audio. The account's own
+// password goes with it, once, for the service to check; it is not kept anywhere.
+async function beginCapture(password) {
+  // Ask for the stream here, in a page: the service worker cannot hand one to the offscreen document.
+  const streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: (await activeTab()).id });
+  setMsg("Starting audio…");
+  const r = await cmd({ type: "start", source: "tab", streamId, password });
+  if (r?.ok) st.capturing = true;
   render();
-};
-$("model").onchange = () => {
-  chosen[$("stt").value] = $("model").value;
-  chrome.storage.local.set({ [$("stt").value + "Model"]: $("model").value });
-};
-$("helperToken").onchange = () => chrome.storage.local.set({ helperToken: $("helperToken").value.trim() });
-
-// Ask once for each way the call leaves this computer: as audio, or as text.
-async function consent() {
-  const flow = browserFlow() ? "text" : "audio";
-  if ((await chrome.storage.local.get("consent")).consent?.[flow]) return true;
-  const from = $("source").value === "helper" ? "everything this computer plays" : "the other participants in this tab";
-  $("consentWhat").textContent = "Video Chat Assistant will listen to " + from + (browserFlow()
-    ? " and turn the speech into text in this browser. Only the text is sent to " : " and send that audio to ") + $("url").value + ".";
-  $("consentBox").checked = false;
-  $("consentDialog").returnValue = "";
-  $("consentDialog").showModal();
-  const agreed = await new Promise(resolve => {
-    $("consentDialog").onclose = () => resolve($("consentDialog").returnValue === "agree");
-  });
-  if (agreed) {
-    const record = (await chrome.storage.local.get("consent")).consent || {};
-    await chrome.storage.local.set({ consent: { ...record, [flow]: new Date().toISOString() } });
-  }
-  return agreed;
+  return r;
 }
-$("cancelConsent").onclick = () => $("consentDialog").close("");
 
+// Start support asks for the account's password every time; Stop support does not.
+const closeStart = () => { $("startPassword").value = ""; $("startMsg").textContent = ""; if ($("startDialog").open) $("startDialog").close(); };
 $("start").onclick = async () => {
   if (st.capturing) {
     // Update the popup first. A stop can take seconds to finish, and by then support may be running again.
     st.capturing = false; setMsg(""); render();
     return cmd({ type: "stop" });
   }
-  if (!await consent()) return;
+  if (!st.signedIn) return;
+  $("startPassword").value = ""; $("startMsg").textContent = "";
+  $("startDialog").showModal();
+  $("startPassword").focus();
+};
+// Cancel while the administrator is asked withdraws the request.
+$("startCancel").onclick = () => { if (st.waiting) cmd({ type: "stop" }); closeStart(); };
+$("startDialog").addEventListener("close", () => { $("startPassword").value = ""; });
+$("startForm").onsubmit = async e => {
+  e.preventDefault();
+  const password = $("startPassword").value;
+  $("startPassword").value = "";
+  $("startGo").disabled = true; $("startMsg").textContent = "Checking…";
   try {
-    const request = { type: "start", stt: $("stt").value, model: $("model").value, source: $("source").value };
-    if (request.source === "helper") request.helper = { url: helperUrl, token: $("helperToken").value.trim() };
-    // Ask for the stream here, in a page. The extension's pages are cross-origin isolated so Whisper
-    // can use threads, and they cannot open a stream that the service worker asked for.
-    else request.streamId = await chrome.tabCapture.getMediaStreamId({ targetTabId: (await activeTab()).id });
-    setMsg(browserFlow() ? "Loading the speech model…" : "Starting audio…");
-    const r = await cmd(request);
-    if (r?.ok) st.capturing = true; else setMsg(r?.error || "Failed", true);
-  } catch (e) { setMsg(String(e.message || e), true); }
-  render();
+    const r = await beginCapture(password);
+    if (r?.ok) { closeStart(); setMsg(""); return; }
+    $("startMsg").textContent = r?.error || "Could not start support"; setMsg("");
+    $("startPassword").focus();
+  } catch (err) { $("startMsg").textContent = String(err.message || err); setMsg(""); }
+  finally { $("startGo").disabled = false; }
 };
 
 $("overlay").onclick = async () => {
@@ -201,7 +148,19 @@ $("overlay").onclick = async () => {
   }
 };
 
-$("popout").onclick = () => toBg({ type: "popout" });
+$("popout").onclick = async () => {
+  const result = await toBg({ type: "popout" }).catch(err => ({ error: err.message }));
+  if (result?.error) setMsg(result.error, true);
+};
+
+function showOpacity(alpha) {
+  const percent = Math.round(alpha * 100);
+  $("opacity").value = percent;
+  $("opv").textContent = percent + "%";
+}
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && changes.opacity) showOpacity(changes.opacity.newValue ?? 0.85);
+});
 
 $("opacity").oninput = (e) => {
   const v = +e.target.value;
@@ -213,7 +172,8 @@ chrome.runtime.onMessage.addListener((msg) => {
   if (msg.to === "ui" && msg.ev?.type === "ext-status") {
     st = msg.ev;
     describe();
-    if (!st.signedIn && $("profileDialog").open) $("profileDialog").close();
+    if (!st.signedIn) closeStart();
+    if (st.waiting && $("startDialog").open) $("startMsg").textContent = st.waiting;
     render();
   }
 });

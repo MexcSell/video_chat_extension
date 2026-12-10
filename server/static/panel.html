@@ -8,7 +8,7 @@ const request = async (url, method, data) => {
   return r.json();
 };
 const panel = VCPanel.create({
-  root: host.attachShadow({mode: "open"}), mode: "window", theme: localStorage.theme,
+  root: host.attachShadow({mode: "open"}), mode: "window", reader: true, theme: localStorage.theme,
   opacity: localStorage.opacity ?? 1,   // 1 solid, 0 completely transparent.
   method: +localStorage.method || 2,
   textSize: (() => { try { return JSON.parse(localStorage.textSize || "null"); } catch { return null; } })(),

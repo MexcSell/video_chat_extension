@@ -1,21 +1,24 @@
-// End-to-end check of in-browser transcription, in a real Chromium with the real extension.
+// End-to-end check of the named-operator extension, in a real Chromium with the real extension.
 //
 //   cd tests && npm install && npx playwright install chromium
-//   node e2e.mjs                    # Whisper and Vosk in the browser, then manual mode
-//   node e2e.mjs --server-method    # also send audio to the server's own recognizer
-//   node e2e.mjs --headed           # also capture a real tab (use xvfb-run without a display)
+//   node e2e.mjs                    # everything that needs no audio (headless)
+//   node e2e.mjs --headed           # also capture a real tab and transcribe it (use xvfb-run without a display)
 //   node e2e.mjs --headed --screenshot overlay.png   # save a picture of the in-page overlay
-//   node e2e.mjs --download small   # test the console's "Small STT" download instead of extension/
-//   node e2e.mjs --download none    # test the "No STT" download
 //
-// It starts a private assistant server (its own port and data directory), a stand-in
-// LLM, and the desktop helper playing a recording, then drives the popup like a user.
-// With --headed, a page that plays the recording stands in for a meeting tab and is
-// captured after a simulated click on the toolbar button. Headless Chromium captures
-// tabs as silence, so that step needs a window.
+// It starts a private assistant server (its own port and data directory) and a stand-in LLM. As the
+// administrator it creates the operator "luca" (POST /api/admin/operators), unzips the stamped build the
+// server returns and loads THAT as the extension, then drives it like the operator would: it signs in by
+// itself under the operator's name, once the administrator has allowed the new computer. The extension records
+// no keyboard, click or clipboard input; it only listens to a tab's audio when the operator presses Start support.
+//
+// The default run needs no audio: auto-login (with the device-approval gate), the popup screens, Sign out and
+// sign in again, starting and stopping tab capture, the console's Operators card, the standalone overlay, rotating the
+// build (the old build is revoked, with no retry loop), a build with no name/token (not provisioned, no login
+// attempt) and the privacy checks. Headless Chromium captures a tab as silence, so --headed adds real
+// transcription: a page plays a recording, the extension captures it, the service recognizes it and answers.
 import { spawn, execFileSync } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, existsSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, existsSync, readFileSync, writeFileSync, rmSync, cpSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,15 +26,22 @@ import assert from "node:assert";
 import { chromium } from "playwright";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-let extension = join(root, "extension");
-const download = process.argv.includes("--download") ? process.argv[process.argv.indexOf("--download") + 1] : "";
 const python = join(root, "server", ".venv", "bin", "python");
 const sample = join(root, "tests", "sample.wav");
 const SAMPLE_URL = "https://huggingface.co/datasets/Xenova/transformers.js-docs/resolve/main/jfk.wav";
-const PORT = 18790, HELPER_PORT = 8791, PASSWORD = "e2e-admin";
+const PORT = 18790, PASSWORD = "e2e-admin";
+const headed = process.argv.includes("--headed");
 const work = mkdtempSync(join(tmpdir(), "vca-e2e-"));
 const children = [];
 const step = (text) => console.log("• " + text);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const GATE = {
+  unprovisioned: "This build is not provisioned — ask your administrator.",
+  revoked: "This build was revoked — download a new one from the website, or ask your administrator.",
+  waiting: "Waiting for the administrator to allow this sign-in… Open the website in this Chrome to use its approval.",
+  denied: "The administrator did not allow this sign-in. Reopen this popup to ask again.",
+  signedOut: "Signed out. Reopen this popup to sign in again.",
+};
 
 function run(name, args, env, ready) {
   const child = spawn(python, ["-u", ...args], { env: { ...process.env, ...env }, cwd: join(root, "server") });
@@ -67,15 +77,31 @@ async function inOffscreen(browser, expression) {
   return result.result.value;
 }
 
+// Where the right-hand column (Accounts, Q&A, Learning…) sits within the page layout, in whole pixels.
+const columns = (page) => page.evaluate(() => {
+  const box = (q) => document.querySelector(q).getBoundingClientRect();
+  return { left: Math.round(box(".right").left - box(".layout").left), width: Math.round(box(".right").width), full: Math.round(box(".layout").width) };
+});
+async function until(check, what, timeout = 20000, every = 250) {
+  const deadline = Date.now() + timeout;
+  for (;;) {
+    const value = await check();
+    if (value) return value;
+    if (Date.now() > deadline) throw new Error("Timed out waiting for " + what);
+    await sleep(every);
+  }
+}
+
 async function main() {
-  if (!download && !existsSync(join(extension, "models", "index.json"))) throw new Error("Run python3 server/fetch_assets.py first");
-  if (!existsSync(sample)) {
+  if (!existsSync(sample) && headed) {
     step("Downloading the sample recording");
     writeFileSync(sample, Buffer.from(await (await fetch(SAMPLE_URL)).arrayBuffer()));
   }
+  // A server left over from an earlier run would answer instead of this one, with older code.
+  const serverUrl = `http://127.0.0.1:${PORT}`;
+  if (await fetch(serverUrl + "/api/me").then(() => true, () => false)) throw new Error(`Port ${PORT} is in use. Stop what runs there first.`);
 
   // A stand-in for the LLM: it repeats the question so the test can match answers to speech.
-  const asked = [];
   const llm = createServer((request, response) => {
     if (request.url.endsWith("/models")) {
       response.setHeader("Content-Type", "application/json");
@@ -85,7 +111,6 @@ async function main() {
     request.on("data", (part) => body += part);
     request.on("end", () => {
       const question = JSON.parse(body).messages.at(-1).content;
-      asked.push(question);
       response.setHeader("Content-Type", "text/event-stream");
       for (const delta of ["Reply to: ", question]) response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: delta } }] })}\n\n`);
       response.end("data: [DONE]\n\n");
@@ -93,68 +118,162 @@ async function main() {
   });
   await new Promise((resolve) => llm.listen(0, "127.0.0.1", resolve));
 
+  // The stand-in meeting tab, on its own origin (127.0.0.1 on another port, so it is NOT the assistant's own site).
+  // It plays the sample recording, like a call would.
   const meeting = createServer((request, response) => {
     if (request.url.endsWith(".wav")) return response.setHeader("Content-Type", "audio/wav").end(readFileSync(sample));
     response.setHeader("Content-Type", "text/html").end('<title>Meeting</title><body style="background:#f3f0e8;font:20px sans-serif">' +
-      '<h1>Stand-in meeting tab</h1><audio src="/talk.wav" autoplay loop controls></audio>');
+      '<h1>Stand-in meeting tab</h1>' +
+      (existsSync(sample) ? '<audio src="/talk.wav" autoplay loop controls></audio>' : ""));
   });
   await new Promise((resolve) => meeting.listen(0, "127.0.0.1", resolve));
+  const meetingUrl = `http://127.0.0.1:${meeting.address().port}/`;
 
-  step("Starting a private assistant server and the desktop helper");
-  const serverUrl = `http://127.0.0.1:${PORT}`;
+  step("Starting a private assistant server");
   const server = run("server", ["server.py"], {
     HOST: "127.0.0.1", PORT: String(PORT), DATA_DIR: join(work, "data"), ADMIN_PASSWORD: PASSWORD,
     LLM_URL: `http://127.0.0.1:${llm.address().port}`, STT_MODEL: "tiny.en", HF_HOME: join(root, "tests", ".cache"),
   }, /Running on|=====/);
   server.catch(() => {});
   for (let i = 0; ; i++) {   // aiohttp prints nothing useful when piped; wait for the port instead.
-    try { await fetch(serverUrl + "/api/me"); break; } catch { if (i > 100) await server; await new Promise((r) => setTimeout(r, 200)); }
+    try { await fetch(serverUrl + "/api/me"); break; } catch { if (i > 100) await server; await sleep(200); }
   }
-  const [, token] = await run("helper", [join(root, "helper", "desktop_audio.py"), "--file", sample, "--loop", "--port", String(HELPER_PORT)],
-    { HOME: work, USERPROFILE: work }, /Helper token: (\S+)/);
+  const json = { "Content-Type": "application/json" };
+  const admin = (await (await fetch(serverUrl + "/api/login", { method: "POST", headers: json,
+    body: JSON.stringify({ username: "admin", password: PASSWORD, client: "extension" }) })).json()).token;
+  const asAdmin = { ...json, Authorization: "Bearer " + admin };
+  const adminApi = (path, method = "GET", data) => fetch(serverUrl + path, { method, headers: asAdmin, body: data && JSON.stringify(data) });
+  const accountRow = async (uid) => (await (await adminApi("/api/admin/users")).json()).users.find((u) => u.id === uid);
+  // A sign-in from a computer the account has not used before waits; the administrator allows it (adding the device).
+  const waitingAsk = (uid, client = "extension") => until(async () => (await accountRow(uid))?.sign_ins.find((a) => a.client === client),
+    "a new device's sign-in to wait for the administrator", 30000);
+  const answerAsk = async (uid, allow, client) => {
+    const ask = await waitingAsk(uid, client);
+    assert.equal((await adminApi(`/api/admin/sign-ins/${ask.id}`, "PUT", { allow })).status, 200);
+  };
+  // Start support asks for the account's own password every time.
+  const startSupport = async (page, password) => {
+    await page.click("#start");
+    await page.waitForSelector("#startDialog[open]");
+    await page.fill("#startPassword", password);
+    await page.click("#startGo");
+  };
 
-  if (download) {
-    step(`Downloading the "${download}" extension from the server, as the console button does`);
-    const login = await (await fetch(serverUrl + "/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ username: "admin", password: PASSWORD, client: "extension" }) })).json();
-    const zip = await fetch(`${serverUrl}/download/extension.zip?speech=${download}`, { headers: { Authorization: "Bearer " + login.token } });
-    assert.equal(zip.status, 200);
-    writeFileSync(join(work, "extension.zip"), Buffer.from(await zip.arrayBuffer()));
-    execFileSync(python, ["-m", "zipfile", "-e", join(work, "extension.zip"), join(work, "unzipped")]);
-    extension = join(work, "unzipped", "video-chat-extension");
-    assert.deepEqual(JSON.parse(readFileSync(join(extension, "config.json"), "utf8")), { serverUrl });
-  }
-  // What this copy of the extension can recognize in the browser.
-  const index = existsSync(join(extension, "models", "index.json"))
-    ? JSON.parse(readFileSync(join(extension, "models", "index.json"), "utf8")) : {};
-  const whisper = (index.whisper || []).map((m) => m.id).reverse(), vosk = (index.vosk || []).length > 0;
-  step(`In-browser models: ${[...whisper.map((m) => "Whisper " + m), ...(index.vosk || []).map((m) => "Vosk " + m.id)].join(", ") || "none"}`);
+  // The administrator provisions the operator, and the returned stamped zip is the extension under test.
+  step("Admin creates the operator \"luca\" and unzips the stamped build the server returns");
+  const unzip = async (reply, folder) => {
+    assert.equal(reply.status, 200);
+    assert.match(reply.headers.get("content-disposition"), /filename="video-chat-extension\.zip"/);
+    writeFileSync(join(work, folder + ".zip"), Buffer.from(await reply.arrayBuffer()));
+    execFileSync(python, ["-m", "zipfile", "-e", join(work, folder + ".zip"), join(work, folder)]);
+    const dir = join(work, folder, "video-chat-extension");
+    return { dir, config: JSON.parse(readFileSync(join(dir, "config.json"), "utf8")) };
+  };
+  const { dir: extension, config } = await unzip(await adminApi("/api/admin/operators", "POST", { name: "luca", password: "luca-pw" }), "luca-build");
+  assert.deepEqual(Object.keys(config).sort(), ["name", "serverUrl", "token", "username"]);
+  assert.equal(config.serverUrl, serverUrl);
+  assert.equal(config.name, "luca");
+  assert.ok(/^op_/.test(config.username) && config.token.length >= 16, "the build carries the operator's login and token");
+  assert.ok(!existsSync(join(extension, "models")), "the operator build ships no speech models");
+  assert.equal((await adminApi("/api/admin/operators", "POST", { name: "LUCA" })).status, 409, "a duplicate name (any case) is refused");
+  const repoConfig = JSON.parse(readFileSync(join(root, "extension", "config.json"), "utf8"));
+  assert.deepEqual([repoConfig.name, repoConfig.username, repoConfig.token], ["", "", ""], "the repository's own config.json is an unprovisioned placeholder");
+  const operator = async () => (await (await adminApi("/api/admin/users")).json()).users.find((u) => u.operator && u.label === "luca");
+  const luca = await operator();
+  assert.ok(luca && !luca.device_id, "the operator is listed, no device id");
 
-  step("Loading the extension in Chromium");
-  const context = await chromium.launchPersistentContext(join(work, "profile"), {
-    channel: "chromium", headless: !process.argv.includes("--headed"),
-    args: [`--disable-extensions-except=${extension}`, `--load-extension=${extension}`, "--autoplay-policy=no-user-gesture-required"],
+  step("Loading the stamped build in Chromium");
+  const launch = (build, profile) => chromium.launchPersistentContext(join(work, profile), {
+    channel: "chromium", headless: !headed,
+    args: [`--disable-extensions-except=${build}`, `--load-extension=${build}`, "--autoplay-policy=no-user-gesture-required"],
   });
+  const context = await launch(extension, "profile");
   const outside = new Set();
   context.on("request", (request) => {
     const url = new URL(request.url());
     if (!["chrome-extension:", "blob:", "data:"].includes(url.protocol) && url.hostname !== "127.0.0.1") outside.add(url.origin);
   });
-  const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
-  const id = new URL(worker.url()).host;
-  const popup = await context.newPage();
   const errors = [];
   context.on("weberror", (error) => errors.push(error.error().message));
-  await popup.goto(`chrome-extension://${id}/popup.html`);
-  await popup.fill("#url", serverUrl);
-  await popup.fill("#username", "admin");
-  await popup.fill("#password", PASSWORD);
-  await popup.click("#signForm button.primary");
-  await popup.waitForSelector("#controls:not([hidden])");
-  // This run reads the list of questions and answers, which is Method 1. (tests/typing.mjs checks Method 2.)
-  await popup.evaluate(() => chrome.storage.local.set({ method: 1 }));
+  const worker = context.serviceWorkers()[0] || await context.waitForEvent("serviceworker");
+  const id = new URL(worker.url()).host;
+  const cdp = await context.browser().newBrowserCDPSession();
+  const popupUrl = `chrome-extension://${id}/popup.html`;
+  const popup = await context.newPage();
+  const status = () => popup.evaluate(() => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "status" } }));
+  const storage = () => worker.evaluate(async () => ({ ...(await chrome.storage.local.get()), ...(await chrome.storage.session.get()) }));
+
+  // ---- 1. Auto-login: the operator's name, no prompt ----
+  step("Auto-login: a new computer waits for the administrator once, then the popup shows the operator's name");
+  await popup.goto(popupUrl);
+  await popup.waitForFunction((text) => document.querySelector("#gate").textContent === text, GATE.waiting, { timeout: 30000 });
+  assert.ok(await popup.isHidden("#controls"), "nothing to use while the new device waits");
+  await answerAsk(luca.id, true);
+  await popup.waitForFunction(() => document.querySelector("#opName").textContent === "luca", null, { timeout: 30000 });
+  assert.equal((await accountRow(luca.id)).devices.length, 1, "allowing it put this computer on luca's devices");
+  await until(async () => (await status()).connected, "the extension to connect");
+  assert.ok(await popup.isHidden("#gate"), "no gate message once signed in");
+  assert.ok(await popup.isVisible("#who") && await popup.isVisible("#controls"), "the whole screen shows once signed in");
+  assert.equal(await popup.locator("dialog[open]").count(), 0, "no dialog or question at sign-in");
+  assert.equal(await popup.locator("#url, #password, #username, #svcPassword, #unlock, #signForm, #device, #stt, #model, #source").count(), 0,
+    "no URL, password, service-password, device or speech-model controls in the operator popup");
+  const first = await status();
+  assert.deepEqual([first.signedIn, first.name, first.state, first.serverUrl], [true, "luca", "ok", serverUrl]);
+  await popup.waitForFunction(() => document.querySelector("#mode").value === "manual", null, { timeout: 10000 });   // first sign-in sets Manual answers
+  assert.ok(!JSON.stringify(await popup.evaluate(() => document.body.innerText)).includes(config.token), "the token is never shown");
+  assert.equal(await popup.locator("#profile, #profileDialog").count(), 0, "no profile in the popup");
+  step(`  signed in as ${first.name} (state ${first.state}) after one approval of this computer`);
+
+  // ---- 2. Sign out; reopening signs in again ----
+  step("Sign out: the gate message shows; reopening the popup signs in again");
+  // The popup keeps the Sign out button hidden; its handler is still wired, so click it through the DOM.
+  await popup.evaluate(() => document.querySelector("#disconnect").click());
+  await popup.waitForFunction((text) => document.querySelector("#gate").textContent === text, GATE.signedOut, { timeout: 10000 })
+    .catch(async (e) => { throw new Error(e.message + " gate=" + JSON.stringify(await popup.textContent("#gate")) + " status=" + JSON.stringify(await status())); });
+  assert.ok(await popup.isHidden("#controls") && await popup.isHidden("#who"), "only the gate shows when signed out");
+  assert.equal((await status()).signedIn, false);
+  await sleep(1500);
+  assert.equal((await status()).signedIn, false, "nothing signs in again by itself after Sign out");
+  await popup.goto(popupUrl);
+  await popup.waitForFunction(() => document.querySelector("#opName").textContent === "luca", null, { timeout: 30000 });
+  await until(async () => (await status()).connected, "the extension to connect again");
+  step("  signed out: gate shown, nothing signs in by itself; reopened: signed in again");
+
+  // ---- 3. Start / Stop capture ----
+  step("Start support and Stop: this tab is listened to");
+  const call = await context.newPage();
+  await call.goto(meetingUrl);
+  const browser = cdp;
+  const triggerOnCall = async () => {
+    await call.bringToFront();
+    const { targetInfos } = await browser.send("Target.getTargets", { filter: [{ type: "tab", exclude: false }] });
+    // Capturing a tab requires the user to click the extension's button on it.
+    await browser.send("Extensions.triggerAction", { id, targetId: targetInfos.find((t) => t.url === call.url()).targetId });
+  };
+  await triggerOnCall();
+  await startSupport(popup, "wrong-password");
+  await popup.waitForFunction(() => document.querySelector("#startMsg").textContent === "Incorrect password", null, { timeout: 20000 });
+  assert.equal((await status()).capturing, false, "a wrong password starts nothing");
+  assert.ok(await popup.isVisible("#startDialog"), "the password box stays open to try again");
+  assert.equal(await popup.inputValue("#startPassword"), "", "the typed password is not kept in the box");
+  await popup.click("#startCancel");
+  await triggerOnCall();
+  await startSupport(popup, "luca-pw");
+  await popup.waitForFunction(() => /^Listening to this tab/.test(document.querySelector("#msg").textContent), null, { timeout: 60000 });
+  assert.equal(await popup.locator("dialog[open]").count(), 0, "the password box closes once support starts");
+  const listening = await status();
+  assert.deepEqual([listening.capturing, listening.source], [true, "tab"], "the capture source is the tab");
+  assert.match(await popup.getAttribute("#dot", "class"), /live/, "the indicator is red while capturing");
+  assert.equal(await popup.textContent("#start"), "Stop support");
+  await popup.click("#start");
+  await popup.waitForFunction(() => document.querySelector("#start").textContent === "Start support", null, { timeout: 20000 });
+  await until(async () => !(await status()).capturing, "capture to stop");
+  step("  wrong password refused; right password → Listening to this tab → Stop support");
+
+  // The overlay's panel, driven through the service.
   const panel = await context.newPage();
   await panel.goto(`chrome-extension://${id}/panel.html`);
+  await popup.evaluate(() => chrome.storage.local.set({ method: 1 }));   // Method 1: the list of questions and answers.
   const rows = () => panel.locator(".row:not(.partial)").evaluateAll((all) => all.map((row) => ({
     question: row.querySelector(".q").textContent, answer: row.querySelector(".a").textContent,
     done: !row.querySelector(".a").matches(".live, .err") })));
@@ -164,155 +283,63 @@ async function main() {
       const hit = (await rows()).find((row) => pattern.test(row.question) && row.done && row.answer);
       if (hit) return hit;
       if (Date.now() > deadline) throw new Error(`No answered question matched ${pattern}: ${JSON.stringify(await rows())}\n${await popup.textContent("#msg")}`);
-      await new Promise((r) => setTimeout(r, 250));
+      await sleep(250);
     }
   };
-
-  let consented = new Set();
-  async function start(stt, model, source = "helper") {
-    await popup.selectOption("#stt", stt);
-    if (model) await popup.selectOption("#model", model);
-    await popup.selectOption("#source", source);
-    if (source === "helper") {
-      await popup.fill("#helperToken", token);
-      await popup.dispatchEvent("#helperToken", "change");
-    }
-    await popup.click("#start");
-    const flow = stt === "server" ? "audio" : "text";
-    if (!consented.has(flow)) {   // Asked once per way the call leaves the computer.
-      await popup.waitForSelector("#consentDialog[open]");
-      const what = await popup.textContent("#consentWhat");
-      assert.match(what, flow === "text" ? /Only the text is sent/ : /send that audio/);
-      await popup.click("#consentForm button.primary");   // Refused until the box is ticked.
-      assert.ok(await popup.locator("#consentDialog[open]").count(), "consent needs the checkbox");
-      await popup.check("#consentBox");
-      await popup.click("#consentForm button.primary");
-      consented.add(flow);
-    } else assert.equal(await popup.locator("#consentDialog[open]").count(), 0);
-    await popup.waitForFunction(() => /Listening to (desktop audio|this tab)/.test(document.querySelector("#msg").textContent), null, { timeout: 90000 });
-    return popup.textContent("#msg");
-  }
   async function clearCase() {
     await panel.locator('button[data-a="clear"]').evaluate((button) => { window.confirm = () => true; button.click(); });
     await panel.waitForFunction(() => !document.querySelector("div").shadowRoot.querySelector(".row:not(.partial)"));
   }
-  // Returns how long the server took to report that the call is no longer transcribed.
-  async function stop() {
-    const pressed = Date.now();
-    await popup.click("#start");
-    await panel.waitForSelector(".rec", { state: "hidden", timeout: 20000 });
-    return ((Date.now() - pressed) / 1000).toFixed(1) + " s";
-  }
-
-  // The popup offers exactly the installed recognizers.
-  const offered = await popup.evaluate(() => [...document.querySelectorAll("#stt option")].filter((o) => !o.disabled).map((o) => o.value));
-  assert.deepEqual(offered, ["server", ...(whisper.length ? ["whisper"] : []), ...(vosk ? ["vosk"] : [])]);
-  if (whisper.length) {
-    await popup.selectOption("#stt", "whisper");
-    assert.deepEqual(await popup.evaluate(() => [...document.querySelectorAll("#model option")].map((o) => o.value).sort()), [...whisper].sort());
-  }
-  const cdp = await context.browser().newBrowserCDPSession();
-  // How fast Whisper turns finished sentences into text on this computer.
-  const speed = async () => {
-    const all = await inOffscreen(cdp, "capture?.engine?.timings?.filter((t) => !t.partial) || []");
-    return all.map((t) => `${t.seconds.toFixed(1)} s of audio in ${(t.ms / 1000).toFixed(2)} s`).join(", ");
-  };
-  let engines = [...whisper.map((m) => ["whisper", m]), ...(vosk ? [["vosk", null]] : [])];
-  if (process.argv.includes("--server-method") || !engines.length) engines = [["server", null], ...engines];
-  for (const [stt, model] of engines) {
-    const began = Date.now();
-    const message = await start(stt, model);
-    await panel.waitForSelector(".rec", { state: "visible" });        // The overlay says it is transcribing.
-    const partial = panel.waitForSelector(".row.partial", { timeout: 60000 }).then(() => true, () => false);
-    const hit = await answered(/country/i);
-    assert.match(hit.answer, /^Reply to: /);
-    // The service device's default sends call audio as soon as it is compressed.
-    if (stt === "server") assert.match(message, /Opus audio, sent at once/);
-    assert.ok(await partial, "live partial text appeared");
-    step(`${stt}${model ? " " + model : ""}: "${hit.question}" → answered in ${((Date.now() - began) / 1000).toFixed(1)} s (${message})`);
-    if (stt === "whisper") step(`  recognized ${await speed()}`);
-    step(`  stop recognized after ${await stop()}`);
-    await clearCase();
-  }
-
-  step("Service device with call audio gathered for 3000 ms, the longest setting");
-  const admin = (await (await fetch(serverUrl + "/api/login", { method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ username: "admin", password: PASSWORD, client: "extension" }) })).json()).token;
-  const setEvery = async (ms) => assert.equal((await fetch(serverUrl + "/api/models", { method: "PUT",
-    headers: { "Content-Type": "application/json", Authorization: "Bearer " + admin }, body: JSON.stringify({ audio_every: ms }) })).status, 200);
-  await setEvery(3000);
-  {
-    const began = Date.now();
-    const message = await start("server", null);
-    assert.match(message, /Opus audio every 3000 ms/);
-    const hit = await answered(/country/i);
-    step(`server, 3000 ms: "${hit.question}" → answered in ${((Date.now() - began) / 1000).toFixed(1)} s (${message})`);
-    step(`  stop recognized after ${await stop()}`);
-    await clearCase();
-  }
-  await setEvery(0);
-
-  step("Manual mode: speech waits for Generate Answer");
-  await popup.selectOption("#mode", "manual");
-  await start(...(whisper.length ? ["whisper", whisper[0]] : ["server", null]));
-  await panel.waitForSelector(".row.partial", { timeout: 60000 });
-  await panel.waitForFunction(() => /american/i.test(document.querySelector("div").shadowRoot.querySelector(".row.partial")?.textContent || ""), null, { timeout: 60000 });
-  assert.deepEqual(await rows(), [], "nothing is answered before the button");
-  const clicked = Date.now();
-  await panel.click(".foot .gen");
-  await panel.waitForFunction(() => [...document.querySelector("div").shadowRoot.querySelectorAll(".row:not(.partial) .a")]
-    .some((a) => a.textContent), null, { timeout: 60000, polling: 50 });
-  const first = ((Date.now() - clicked) / 1000).toFixed(1);
-  const manual = await answered(/american/i);
-  step(`manual: "${manual.question}" → "${manual.answer.slice(0, 40)}…", first answer text ${first} s after the click`);
-  await stop();
-  await clearCase();
-
-  step("Method 2 with the server's own events: the question fills the panel, Generate Answer shows the answer");
-  await popup.evaluate(() => chrome.storage.local.set({ method: 2 }));
-  await start(...(whisper.length ? ["whisper", whisper[0]] : ["server", null]));
-  const inPanel = (fn) => panel.waitForFunction(fn, null, { timeout: 60000, polling: 50 });
-  await inPanel(() => { const p = document.querySelector("div").shadowRoot.querySelector(".panel");
-    return p.classList.contains("method2") && !p.classList.contains("answering") && /american/i.test(p.querySelector(".qtext").textContent); });
-  await panel.click(".foot .gen");
-  // The recording loops, so the other person "talks" again soon after: the answer must show before that.
-  await inPanel(() => { const p = document.querySelector("div").shadowRoot.querySelector(".panel");
-    return p.classList.contains("answering") && /american/i.test(p.querySelector(".qtext").textContent) && p.querySelector(".abox").textContent.length > 5; });
-  step("  the answer showed large under its question");
-  await stop();
-  await clearCase();
-  await popup.evaluate(() => chrome.storage.local.set({ method: 1 }));
-  await panel.waitForFunction(() => !document.querySelector("div").shadowRoot.querySelector(".panel").classList.contains("method2"));
-  await popup.selectOption("#mode", "current");
 
   step("A question typed in the overlay's question box");
   await panel.fill(".askf textarea", "What is the shop's address?");
   await panel.press(".askf textarea", "Enter");
   const typed = await answered(/shop's address/, 30000);
+  assert.match(typed.answer, /^Reply to: /);
   assert.equal(await panel.inputValue(".askf textarea"), "", "the box empties once the question is sent");
-  step(`typed: "${typed.question}" → "${typed.answer.slice(0, 40)}…"`);
+  step(`  typed: "${typed.question}" → "${typed.answer.slice(0, 40)}…"`);
+  step("Save as text: the questions and answers download as a text file");
+  const [saved] = await Promise.all([panel.waitForEvent("download"), panel.click(".save")]);
+  assert.match(saved.suggestedFilename(), /^conversation-\d+-\d{4}-\d{2}-\d{2}\.txt$/);
+  const savedText = readFileSync(await saved.path(), "utf8");
+  assert.match(savedText, /^Case \d+ — \d{4}-\d{2}-\d{2}\n\nQ: What is the shop's address\?\nA: Reply to: What is the shop's address\?/);
+  step("  " + saved.suggestedFilename() + ": " + JSON.stringify(savedText.slice(0, 60)) + "…");
   await clearCase();
 
-  if (process.argv.includes("--headed")) {
-    step("Tab capture: a page playing the recording stands in for a meeting tab");
-    const call = await context.newPage();
-    await call.goto(`http://127.0.0.1:${meeting.address().port}/`);
-    await call.bringToFront();
-    // Capturing a tab requires the user to click the extension's button on it.
-    const browser = await context.browser().newBrowserCDPSession();
-    const { targetInfos } = await browser.send("Target.getTargets", { filter: [{ type: "tab", exclude: false }] });
-    await browser.send("Extensions.triggerAction", { id, targetId: targetInfos.find((t) => t.url === call.url()).targetId });
-    const tabId = await worker.evaluate(async (url) => (await chrome.tabs.query({ url: url + "*" }))[0].id, call.url());
-    for (const [stt, model] of [["server", null], ...(whisper.length ? [["whisper", whisper[0]]] : [])]) {
+  // ---- 7. Real audio: needs a window ----
+  if (headed) {
+    step("Tab capture: a page playing the recording stands in for a meeting tab (headed)");
+    const setEvery = async (ms) => assert.equal((await adminApi("/api/models", "PUT", { audio_every: ms })).status, 200);
+    const startCapture = async () => {
+      await triggerOnCall();
+      await startSupport(popup, "luca-pw");
+      await popup.waitForFunction(() => /^Listening to this tab/.test(document.querySelector("#msg").textContent), null, { timeout: 90000 });
+      return popup.textContent("#msg");
+    };
+    // Returns how long the server took to report that the call is no longer transcribed.
+    const stopCapture = async () => {
+      const pressed = Date.now();
+      await popup.click("#start");
+      await panel.waitForSelector(".rec", { state: "hidden", timeout: 20000 });
+      return ((Date.now() - pressed) / 1000).toFixed(1) + " s";
+    };
+    await popup.selectOption("#mode", "current");   // the operator build starts on Manual; answer as sentences finish
+    await popup.waitForFunction(async () => (await chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "status" } })).mode === "current");
+    {
       const began = Date.now();
-      const message = await start(stt, model, "tab");
+      const message = await startCapture();
+      await panel.waitForSelector(".rec", { state: "visible" });        // The overlay says it is transcribing.
+      const partial = panel.waitForSelector(".row.partial", { timeout: 60000 }).then(() => true, () => false);
       const heard = await answered(/country/i);
-      step(`tab, ${stt}: "${heard.question}" → answered in ${((Date.now() - began) / 1000).toFixed(1)} s (${message})`);
+      assert.match(heard.answer, /^Reply to: /);
+      assert.match(message, /Opus audio, sent at once/, "the default sends call audio as soon as it is compressed");
+      assert.ok(await partial, "live partial text appeared");
+      step(`tab, server: "${heard.question}" → answered in ${((Date.now() - began) / 1000).toFixed(1)} s (${message})`);
       // The page keeps playing while it is captured.
       const position = () => call.evaluate(() => { const a = document.querySelector("audio"); return a.paused ? -1 : a.currentTime; });
-      const before = await position();
+      const earlier = await position();
       await call.waitForTimeout(1500);
-      assert.ok(before >= 0 && await position() !== before, "the meeting keeps playing");
+      assert.ok(earlier >= 0 && await position() !== earlier, "the meeting keeps playing");
       // And the listener still hears it: inside the offscreen document, the playback context
       // runs at the device's rate and carries the call, apart from the 16 kHz recognition context.
       const sound = await inOffscreen(browser, `(async () => {
@@ -332,32 +359,118 @@ async function main() {
       assert.ok(sound.rate >= 44100 && sound.recognition === 16000, JSON.stringify(sound));
       assert.ok(sound.peak > 0.05, "the playback context carries the call: " + JSON.stringify(sound));
       step(`  playback: ${sound.rate} Hz context ${sound.state}, peak level ${sound.peak.toFixed(2)}`);
-      const shown = await worker.evaluate((tabId) => chrome.tabs.sendMessage(tabId, { to: "content", type: "overlay", show: true }), tabId);
+      const shown = await worker.evaluate(async (url) => chrome.tabs.sendMessage((await chrome.tabs.query({ url: url + "*" }))[0].id,
+        { to: "content", type: "overlay", show: true }), call.url());
       assert.deepEqual(shown, { shown: true });
       await call.waitForTimeout(1500);
       const picture = process.argv.indexOf("--screenshot");
       if (picture > 0) await call.screenshot({ path: process.argv[picture + 1] });
-      step(`  stop recognized after ${await stop()}`);
+      step(`  stop recognized after ${await stopCapture()}`);
       await clearCase();
     }
-  } else step("Tab capture skipped: run with --headed (xvfb-run -a node e2e.mjs --headed)");
 
-  step("Console: the two extension downloads");
+    step("Call audio gathered for 3000 ms, the longest setting");
+    await setEvery(3000);
+    {
+      const began = Date.now();
+      const message = await startCapture();
+      assert.match(message, /Opus audio every 3000 ms/);
+      const hit = await answered(/country/i);
+      step(`server, 3000 ms: "${hit.question}" → answered in ${((Date.now() - began) / 1000).toFixed(1)} s (${message})`);
+      step(`  stop recognized after ${await stopCapture()}`);
+      await clearCase();
+    }
+    await setEvery(0);
+
+    step("Manual mode: speech waits for Generate Answer");
+    await popup.selectOption("#mode", "manual");
+    await popup.waitForFunction(async () => (await chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "status" } })).mode === "manual");
+    await startCapture();
+    await panel.waitForSelector(".row.partial", { timeout: 60000 });
+    await panel.waitForFunction(() => /american/i.test(document.querySelector("div").shadowRoot.querySelector(".row.partial")?.textContent || ""), null, { timeout: 60000 });
+    assert.deepEqual(await rows(), [], "nothing is answered before the button");
+    const clicked = Date.now();
+    await panel.click(".foot .gen");
+    await panel.waitForFunction(() => [...document.querySelector("div").shadowRoot.querySelectorAll(".row:not(.partial) .a")]
+      .some((a) => a.textContent), null, { timeout: 60000, polling: 50 });
+    const firstText = ((Date.now() - clicked) / 1000).toFixed(1);
+    const manual = await answered(/american/i);
+    step(`manual: "${manual.question}" → "${manual.answer.slice(0, 40)}…", first answer text ${firstText} s after the click`);
+    await stopCapture();
+    await clearCase();
+
+    step("Method 2 with the server's own events: the question fills the panel, Generate Answer shows the answer");
+    await popup.evaluate(() => chrome.storage.local.set({ method: 2 }));
+    await startCapture();
+    const inPanel = (fn) => panel.waitForFunction(fn, null, { timeout: 60000, polling: 50 });
+    await inPanel(() => { const p = document.querySelector("div").shadowRoot.querySelector(".panel");
+      return p.classList.contains("method2") && !p.classList.contains("answering") && /american/i.test(p.querySelector(".qtext").textContent); });
+    await panel.click(".foot .gen");
+    // The recording loops, so the other person "talks" again soon after: the answer must show before that.
+    await inPanel(() => { const p = document.querySelector("div").shadowRoot.querySelector(".panel");
+      return p.classList.contains("answering") && /american/i.test(p.querySelector(".qtext").textContent) && p.querySelector(".abox").textContent.length > 5; });
+    step("  the answer showed large under its question");
+    await stopCapture();
+    await clearCase();
+    await popup.evaluate(() => chrome.storage.local.set({ method: 1 }));
+    await panel.waitForFunction(() => !document.querySelector("div").shadowRoot.querySelector(".panel").classList.contains("method2"));
+    await popup.selectOption("#mode", "manual");
+  } else step("Real tab audio → transcription → answers skipped: run with --headed (xvfb-run -a node e2e.mjs --headed)");
+
+  // ---- 8. The console ----
+  step("Console: the Operators card creates, renames, rotates and deletes builds");
   const consolePage = await context.newPage();
+  consolePage.on("dialog", (dialog) => dialog.accept());
   await consolePage.goto(serverUrl);
   await consolePage.fill("#username", "admin");
   await consolePage.fill("#password", PASSWORD);
   await consolePage.click("#authSubmit");
-  await consolePage.waitForFunction(() => /KB/.test(document.querySelector("#downloadNone")?.textContent || ""));
-  const buttons = await consolePage.evaluate(() => ["downloadNone", "downloadSmall"].map((id) => {
-    const a = document.getElementById(id);
-    return a.textContent + " → " + a.getAttribute("href");
-  }));
-  assert.match(buttons[0], /^No STT · \d+ KB ↓ → \/download\/extension\.zip\?speech=none$/);
-  assert.match(buttons[1], /^Small STT · \d+ MB ↓ → \/download\/extension\.zip\?speech=small$/);
-  const [saved] = await Promise.all([consolePage.waitForEvent("download"), consolePage.click("#downloadNone")]);
-  assert.equal(saved.suggestedFilename(), "video-chat-extension-none-stt.zip");
-  step("  " + buttons.join("; ") + " · " + await consolePage.textContent("#downloadMsg"));
+  await consolePage.waitForSelector("#operatorName", { state: "visible" });
+  assert.equal(await consolePage.locator("#downloadNone, #downloadSmall, #svcPassword").count(), 0, "the generic and small-STT downloads and the service password are gone");
+  assert.equal((await fetch(serverUrl + "/download/extension.zip", { headers: { Authorization: "Bearer " + admin } })).ok, false, "no generic extension download");
+  assert.equal(await consolePage.locator("#profileCard, #profile, #extension").count(), 0, "no profile card and no Chrome extension card");
+  assert.ok(await consolePage.isVisible("header #downloadMine"), "Download my extension sits in the top bar");
+  assert.equal(await consolePage.evaluate(() => document.querySelector("#downloadMine").nextElementSibling.id), "who", "left of the name");
+  assert.ok((await columns(consolePage)).left > 200, "the administrator keeps the left column (Models, Operators, Windows app)");
+  await consolePage.waitForFunction(() => [...document.querySelectorAll("#users input.devname")].some((i) => i.value === "luca"));
+  const rowFor = async (name) => {
+    const index = await consolePage.evaluate((n) => [...document.querySelectorAll("#users tr")].findIndex((r) => r.querySelector("input.devname")?.value === n), name);
+    return index < 0 ? null : consolePage.locator("#users tr").nth(index);
+  };
+  const lucaRowNow = await rowFor("luca");
+  assert.equal(await lucaRowNow.getByRole("button", { name: "Rotate build" }).count(), 1, "the operator's row offers Rotate build");
+  assert.equal(await lucaRowNow.getByRole("button", { name: "Reset password" }).count(), 1, "an operator's password can be reset");
+  // Icons, not words: green when connected, red when not.
+  await lucaRowNow.locator('[aria-label="Extension: connected"].ok').waitFor({ timeout: 10000 });
+  assert.equal(await lucaRowNow.locator('[aria-label="Website: not connected"].off').count(), 1);
+  assert.equal(await lucaRowNow.locator('.devices [role="img"].ok').count(), 1, "luca's computer shows as connected");
+  assert.ok(!/127\.0\.0\.1|::1/.test(await consolePage.textContent("#users")), "no address anywhere in the accounts list");
+  await consolePage.fill("#operatorName", "luca");
+  await consolePage.click("#createOperator");
+  await consolePage.waitForFunction(() => /already exists/.test(document.querySelector("#operatorMsg").textContent));
+  await consolePage.fill("#operatorName", "mina");
+  await consolePage.fill("#operatorPassword", "mina-pw");
+  const [created] = await Promise.all([consolePage.waitForEvent("download"), consolePage.click("#createOperator")]);
+  assert.equal(created.suggestedFilename(), "video-chat-extension.zip");
+  await consolePage.waitForFunction(() => document.querySelector("#operatorMsg").textContent === "Created mina. Their build is downloading; send them the zip.");
+  await consolePage.waitForFunction(() => [...document.querySelectorAll("#users input.devname")].some((i) => i.value === "mina"));
+  const minaZip = join(work, "mina.zip");
+  await created.saveAs(minaZip);
+  execFileSync(python, ["-m", "zipfile", "-e", minaZip, join(work, "mina")]);
+  const minaConfig = JSON.parse(readFileSync(join(work, "mina", "video-chat-extension", "config.json"), "utf8"));
+  assert.equal(minaConfig.name, "mina");
+  assert.notEqual(minaConfig.token, config.token, "each operator has their own token");
+  // Rename (Enter), then Rotate build (a fresh zip downloads), then Delete.
+  const minaName = (await rowFor("mina")).locator("input.devname");
+  await minaName.fill("mina2");
+  await minaName.press("Enter");
+  await consolePage.waitForFunction(() => [...document.querySelectorAll("#users input.devname")].some((i) => i.value === "mina2"));
+  const [rotated] = await Promise.all([consolePage.waitForEvent("download"), (await rowFor("mina2")).getByRole("button", { name: "Rotate build" }).click()]);
+  assert.equal(rotated.suggestedFilename(), "video-chat-extension.zip");
+  await (await rowFor("mina2")).getByRole("button", { name: "Delete" }).click();
+  await consolePage.waitForFunction(() => ![...document.querySelectorAll("#users input.devname")].some((i) => i.value === "mina2"));
+  assert.ok(await rowFor("luca"), "the loaded operator is untouched");
+  step("  created mina (duplicate refused), renamed, rotated, deleted; the zip carries mina's own token");
   // The administrator manages models and how often call audio is sent. The page has its icon.
   await consolePage.waitForFunction(() => document.querySelector("#audioEvery").value !== "");
   assert.ok(await consolePage.isVisible("#models"), "the Models card is shown to the administrator");
@@ -365,7 +478,19 @@ async function main() {
   // So do the Windows app's download and its translation and voice models.
   await consolePage.waitForFunction(() => /KB/.test(document.querySelector("#downloadWindows")?.textContent || ""));
   assert.match(await consolePage.textContent("#downloadWindows"), /^Windows · \d+ KB ↓$/);
+  assert.ok(await consolePage.isVisible("#voiceModels"), "the Windows app's models are shown to the administrator");
+  const [windows] = await Promise.all([consolePage.waitForEvent("download"), consolePage.click("#downloadWindows")]);
+  assert.equal(windows.suggestedFilename(), "video-chat-windows.zip");
+  const icon = await consolePage.evaluate(async () => {
+    const r = await fetch(document.querySelector("link[rel=icon]").href);
+    return r.status + " " + r.headers.get("content-type");
+  });
+  assert.equal(icon, "200 image/png");
+  const picture = process.argv.indexOf("--screenshot");
+  if (picture > 0) await consolePage.locator("#service").screenshot({ path: process.argv[picture + 1].replace(/\.png$/, "-console.png") });
+  await consolePage.close();
 
+  // ---- 9. The standalone overlay ----
   step("Overlay: the question box takes typing, keeps keys from the page, and the overlay minimizes");
   const page = await context.newPage();
   await page.setContent("<!doctype html><body></body>");
@@ -380,9 +505,9 @@ async function main() {
   });
   assert.ok(overlay.foot, "the question box shows without a draft");
   const box = page.locator(".askf textarea");
-  const before = await page.evaluate(() => p.el.getBoundingClientRect().left);
+  const left = await page.evaluate(() => p.el.getBoundingClientRect().left);
   await box.hover(); await page.mouse.down(); await page.mouse.move(400, 300); await page.mouse.up();
-  assert.equal(await page.evaluate(() => p.el.getBoundingClientRect().left), before, "pressing in the box does not drag");
+  assert.equal(await page.evaluate(() => p.el.getBoundingClientRect().left), left, "pressing in the box does not drag");
   await box.click();
   await page.keyboard.type("Hello there");
   assert.equal(await box.inputValue(), "Hello there");
@@ -395,27 +520,256 @@ async function main() {
   await page.locator('button[data-a="min"]').click();
   assert.equal(await page.evaluate(() => p.el.getBoundingClientRect().height), overlay.height);
   await page.close();
-  assert.ok(await consolePage.isVisible("#voiceModels"), "the Windows app's models are shown to the administrator");
-  const [windows] = await Promise.all([consolePage.waitForEvent("download"), consolePage.click("#downloadWindows")]);
-  assert.equal(windows.suggestedFilename(), "video-chat-windows.zip");
-  const icon = await consolePage.evaluate(async () => {
-    const r = await fetch(document.querySelector("link[rel=icon]").href);
-    return r.status + " " + r.headers.get("content-type");
-  });
-  assert.equal(icon, "200 image/png");
-  const picture = process.argv.indexOf("--screenshot");
-  if (picture > 0) await consolePage.locator("#downloadNone").locator("xpath=..").screenshot({ path: process.argv[picture + 1].replace(/\.png$/, "-console.png") });
-  await consolePage.close();
 
-  // Privacy checks: the extension stored settings only, and talked to nobody else.
-  const stored = await worker.evaluate(async () => ({ ...(await chrome.storage.local.get()), ...(await chrome.storage.session.get()) }));
+  // ---- 10. Privacy checks, then rotate LAST ----
+  step("Privacy: no token or transcript in chrome.storage; nobody outside this computer");
+  const sessionToken = await inOffscreen(cdp, "token");
+  assert.ok(typeof sessionToken === "string" && sessionToken.length >= 16, "the session token lives in the offscreen document's memory");
+  const stored = await storage();
   const text = JSON.stringify(stored).toLowerCase();
-  for (const word of ["country", "american"]) assert.ok(!text.includes(word), "no transcript in extension storage");
+  for (const word of ["country", "american", "shop's address"]) assert.ok(!text.includes(word), "no transcript in extension storage");
+  for (const secret of [config.token, sessionToken]) assert.ok(!text.includes(secret.toLowerCase()), "no token in extension storage");
+  step("  stored by the extension: " + Object.keys(stored).sort().join(", "));
+
+  step("Rotate build: the old build is revoked on the spot, with no retry loop");
+  const rotatedBuild = await unzip(await adminApi(`/api/admin/operators/${luca.id}/rotate`, "POST"), "luca-rotated");
+  assert.equal(rotatedBuild.config.name, "luca");
+  assert.equal(rotatedBuild.config.username, config.username, "same login name");
+  assert.notEqual(rotatedBuild.config.token, config.token, "a new token");
+  const lucaDevice = (await worker.evaluate(() => chrome.storage.local.get("deviceId"))).deviceId;
+  const login = (token) => fetch(serverUrl + "/api/login", { method: "POST", headers: json,
+    body: JSON.stringify({ username: config.username, password: token, client: "extension", device: lucaDevice }) });
+  assert.equal((await login(config.token)).status, 401, "the old token no longer signs in");
+  assert.equal((await login(rotatedBuild.config.token)).status, 200, "the new one does");
+  // No reload: the offscreen document, still running the old build, is refused when it next talks to the server (any
+  // authenticated call will do; clearing a case that does not exist is harmless).
+  await popup.evaluate(() => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "clear", case_id: 0 } }));
+  await until(async () => (await inOffscreen(cdp, "loginState")) === "revoked", "the old build to be revoked", 20000);
+  await sleep(4000);   // longer than the 2 s retry floor: a retry would show as a pending timer or a changed state
+  assert.deepEqual(await inOffscreen(cdp, "({ state: loginState, timer: loginTimer, token, signedOut })"),
+    { state: "revoked", timer: null, token: "", signedOut: false }, "revoked: no retry pending, no session");
+  assert.equal((await status()).signedIn, false);
+  await popup.goto(popupUrl);   // opening the popup asks once more; the server refuses once more
+  await popup.waitForFunction((text) => document.querySelector("#gate").textContent === text, GATE.revoked, { timeout: 20000 });
+  assert.ok(await popup.isHidden("#controls") && await popup.isHidden("#who"), "only the revoked screen shows");
+  await sleep(3000);
+  assert.deepEqual(await inOffscreen(cdp, "({ state: loginState, timer: loginTimer })"), { state: "revoked", timer: null }, "still no retry after the popup asked");
+  step("  revoked without a reload; no retry timer; popup shows the revoked screen");
+
+  const storedAfter = JSON.stringify(await storage()).toLowerCase();
+  for (const secret of [config.token, rotatedBuild.config.token, sessionToken]) assert.ok(!storedAfter.includes(secret.toLowerCase()), "no token in extension storage after rotation");
   assert.deepEqual([...outside], [], "no requests outside this computer");
   assert.deepEqual(errors, [], "no page errors");
-  step("Stored by the extension: " + Object.keys(stored).sort().join(", "));
   await context.close();
   llm.close();
+
+  // ---- 11. A build with no name/token: not provisioned, no login attempt ----
+  // Both shapes: the repository's placeholder config, and what the server writes for a build with no operator.
+  // The "server" in the build is a counting stand-in, so any login attempt would show.
+  const hits = [];
+  const counter = createServer((request, response) => { hits.push(request.method + " " + request.url); response.statusCode = 404; response.end(); });
+  await new Promise((resolve) => counter.listen(0, "127.0.0.1", resolve));
+  const counterUrl = `http://127.0.0.1:${counter.address().port}`;
+  for (const [label, shape] of [["placeholder config", { ...repoConfig, serverUrl: counterUrl }], ["serverUrl-only config", { serverUrl: counterUrl }]]) {
+    step(`Unstamped build (${label}): the not-provisioned screen, and no login attempt`);
+    const bare = join(work, "unstamped-" + label.split(" ")[0]);
+    cpSync(extension, bare, { recursive: true });
+    writeFileSync(join(bare, "config.json"), JSON.stringify(shape));
+    const other = await launch(bare, "profile-" + label.split(" ")[0]);
+    other.on("weberror", (error) => errors.push(error.error().message));
+    const bareWorker = other.serviceWorkers()[0] || await other.waitForEvent("serviceworker");
+    const bareId = new URL(bareWorker.url()).host;
+    // The offscreen document is made when the extension is installed, long before anyone opens the popup. Wait for it, so
+    // the popup is not opened in the first instant of a brand-new profile.
+    const bareCdp = await other.browser().newBrowserCDPSession();
+    await until(() => inOffscreen(bareCdp, "loginState").then((state) => state === "unprovisioned", () => false), "the build to report itself unprovisioned", 30000);
+    const barePopup = await other.newPage();
+    await barePopup.goto(`chrome-extension://${bareId}/popup.html`);
+    await barePopup.waitForFunction((text) => document.querySelector("#gate").textContent === text, GATE.unprovisioned, { timeout: 20000 })
+      .catch(async (e) => { throw new Error(e.message + " gate=" + JSON.stringify(await barePopup.textContent("#gate")) + " hits=" + JSON.stringify(hits)); });
+    assert.ok(await barePopup.isHidden("#controls") && await barePopup.isHidden("#who"), "only the not-provisioned screen shows");
+    const wait = await inOffscreen(bareCdp, "new Promise((r) => setTimeout(() => r({ state: loginState, timer: loginTimer, token, error }), 3500))");
+    assert.deepEqual(wait, { state: "unprovisioned", timer: null, token: "", error: "" }, "unprovisioned: no session, no retry");
+    assert.deepEqual(hits, [], "the unprovisioned build made no request to its server, so no login attempt");
+    await other.close();
+  }
+  counter.close();
+
+  // ---- 12. Website accounts: their own builds, and the computers they may sign in from ----
+  step("Website accounts: Alex and Phoenix sign up on the website; the administrator approves them");
+  const SIGNUP_DEVICE = { Alex: "dev-alex-signup-00000000000", Phoenix: "dev-phoenix-home-0000000000" };
+  const ids = {};
+  for (const name of ["Alex", "Phoenix"]) {
+    assert.equal((await fetch(serverUrl + "/api/signup", { method: "POST", headers: json,
+      body: JSON.stringify({ username: name, password: name + "-pw", device: SIGNUP_DEVICE[name] }) })).status, 201);
+    ids[name] = (await (await adminApi("/api/admin/users")).json()).users.find((u) => u.username === name).id;
+    assert.equal((await adminApi(`/api/admin/users/${ids[name]}`, "PUT", { status: "approved" })).status, 200);
+    assert.equal((await accountRow(ids[name])).devices.length, 1, "the computer it signed up from came with the approval");
+  }
+  const unzipFile = (file, folder) => {
+    execFileSync(python, ["-m", "zipfile", "-e", file, join(work, folder)]);
+    const dir = join(work, folder, "video-chat-extension");
+    return { dir, config: JSON.parse(readFileSync(join(dir, "config.json"), "utf8")) };
+  };
+  // Download my extension, from the top bar of a signed-in website page.
+  const download = async (page, folder) => {
+    const [file] = await Promise.all([page.waitForEvent("download"), page.click("#downloadMine")]);
+    assert.equal(file.suggestedFilename(), "video-chat-extension.zip");
+    const path = join(work, folder + ".zip");
+    await file.saveAs(path);
+    await page.waitForFunction(() => document.querySelector("#downloadMine").className === "done");
+    return unzipFile(path, folder);
+  };
+  // Load a build in a Chrome profile (a user data directory: one profile, one computer's browser).
+  const signIn = async (build, profile, name) => {
+    const ctx = await launch(build.dir, profile);
+    ctx.on("weberror", (error) => errors.push(error.error().message));
+    const sw = ctx.serviceWorkers()[0] || await ctx.waitForEvent("serviceworker");
+    const extId = new URL(sw.url()).host;
+    const page = await ctx.newPage();
+    const url = `chrome-extension://${extId}/popup.html`;
+    await page.goto(url);
+    return { ctx, page, url, id: extId, cdp: await ctx.browser().newBrowserCDPSession(),
+      status: () => page.evaluate(() => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "status" } })),
+      ready: () => page.waitForFunction((n) => document.querySelector("#opName").textContent === n && !document.querySelector("#controls").hidden, name, { timeout: 30000 }),
+      gate: (text) => page.waitForFunction((t) => document.querySelector("#gate").textContent === t, text, { timeout: 30000 }) };
+  };
+
+  step("  Alex signs in to the website in a Chrome never used before: the new computer waits, the administrator allows it");
+  const alexProfile = "profile-alex";
+  const web = await chromium.launchPersistentContext(join(work, alexProfile), { channel: "chromium", headless: !headed });
+  const websitePage = await web.newPage();
+  await websitePage.goto(serverUrl);
+  await websitePage.fill("#username", "Alex");
+  await websitePage.fill("#password", "Alex-pw");
+  await websitePage.click("#authSubmit");
+  await websitePage.waitForFunction(() => /Waiting for the administrator/.test(document.querySelector("#authMsg").textContent), null, { timeout: 20000 });
+  await answerAsk(ids.Alex, true, "website");
+  await websitePage.waitForSelector("#downloadMine", { state: "visible", timeout: 20000 });
+  assert.ok(await websitePage.isHidden("#service"), "a website account does not see the Operators card");
+  const alexColumns = await columns(websitePage);
+  assert.deepEqual([alexColumns.left, alexColumns.width], [0, alexColumns.full], "nothing on the left for a website account: Q&A and Learning use the full width");
+  const alexDevices = (await accountRow(ids.Alex)).devices.length;
+  assert.equal(alexDevices, 2, "sign-up computer + this Chrome");
+  const alex1 = await download(websitePage, "alex-1");
+  assert.deepEqual([alex1.config.serverUrl, alex1.config.name, alex1.config.username], [serverUrl, "Alex", "Alex"]);
+  assert.ok(alex1.config.token.length >= 32 && alex1.config.token !== "Alex-pw", "a build token, not the website password");
+  assert.ok(!("device" in alex1.config) && !("deviceId" in alex1.config), "a build carries no device ID");
+  await web.close();
+
+  step("  The same Chrome with Alex's build: it waits under its own new ID until the website is opened, then needs no second Allow");
+  const a1 = await signIn(alex1, alexProfile, "Alex");
+  await a1.gate(GATE.waiting);
+  const alexSite = await a1.ctx.newPage();
+  await alexSite.goto(serverUrl);   // site.js gives the extension this Chrome's approved device ID
+  await a1.ready();
+  const a1Status = await a1.status();
+  assert.deepEqual([a1Status.signedIn, a1Status.name, a1Status.state], [true, "Alex", "ok"]);
+  assert.equal((await accountRow(ids.Alex)).devices.length, alexDevices, "no device was added: one computer, one approval");
+  await until(async () => { const row = await accountRow(ids.Alex); return row.website && row.extension === "connected"; }, "Alex's website and extension to show as connected");
+
+  step("  Downloading again: the previous build is revoked; the new one, in the same Chrome, adopts the same device with no Allow");
+  await alexSite.waitForSelector("#downloadMine", { state: "visible" });
+  const alex2 = await download(alexSite, "alex-2");
+  assert.notEqual(alex2.config.token, alex1.config.token);
+  await until(async () => (await inOffscreen(a1.cdp, "loginState")) === "revoked", "Alex's previous build to be revoked", 20000);
+  await a1.page.goto(a1.url);
+  await a1.gate(GATE.revoked);
+  assert.equal(await alexSite.evaluate(() => fetch("/api/me").then((r) => r.status)), 200, "the website stays signed in: only the old build was signed out");
+  await a1.ctx.close();
+  const a2 = await signIn(alex2, alexProfile, "Alex");
+  const site2 = await a2.ctx.newPage();
+  await site2.goto(serverUrl);
+  await a2.ready();
+  assert.equal((await accountRow(ids.Alex)).devices.length, alexDevices, "still no new device");
+  await until(async () => (await accountRow(ids.Alex)).extension === "connected", "the new build to connect");
+
+  step("  The administrator deletes this computer: the extension is signed out at once and its next sign-in waits again");
+  const chromeDevice = (await accountRow(ids.Alex)).devices.find((d) => d.connected);
+  assert.ok(chromeDevice, "this Chrome is the connected device");
+  assert.equal((await adminApi(`/api/admin/users/${ids.Alex}/devices/${chromeDevice.id}`, "DELETE")).status, 200);
+  await until(async () => (await inOffscreen(a2.cdp, "loginState")) === "waiting", "the extension to wait for the administrator again", 20000);
+  assert.equal((await accountRow(ids.Alex)).devices.length, alexDevices - 1);
+  await a2.ctx.close();
+  await until(async () => (await accountRow(ids.Alex)).extension === "offline", "the extension to show as not connected");
+
+  step("  Phoenix's build in a Chrome that never opened the website: a new computer; refused, it stops; asked again and allowed, it signs in");
+  const phoenixSession = (await (await fetch(serverUrl + "/api/login", { method: "POST", headers: json,
+    body: JSON.stringify({ username: "Phoenix", password: "Phoenix-pw", client: "extension", device: SIGNUP_DEVICE.Phoenix }) })).json()).token;
+  const phoenixZip = await fetch(serverUrl + "/api/me/extension", { method: "POST", headers: { Authorization: "Bearer " + phoenixSession } });
+  assert.equal(phoenixZip.status, 200);
+  writeFileSync(join(work, "phoenix.zip"), Buffer.from(await phoenixZip.arrayBuffer()));
+  const phoenix = unzipFile(join(work, "phoenix.zip"), "phoenix");
+  const p1 = await signIn(phoenix, "profile-phoenix", "Phoenix");
+  await p1.gate(GATE.waiting);
+  assert.ok(await p1.page.isHidden("#controls"), "nothing to use while the administrator has not answered");
+  await answerAsk(ids.Phoenix, false, "extension");
+  await p1.gate(GATE.denied);
+  await sleep(3000);
+  assert.deepEqual(await inOffscreen(p1.cdp, "({ state: loginState, timer: loginTimer, token })"), { state: "denied", timer: null, token: "" }, "denied: no retry, no session");
+  await p1.page.goto(p1.url);
+  await p1.gate(GATE.waiting);
+  await answerAsk(ids.Phoenix, true, "extension");
+  await p1.ready();
+
+  const meet = await p1.ctx.newPage();
+  await meet.goto(meetingUrl);
+  const triggerPhoenix = async () => {
+    await meet.bringToFront();
+    const { targetInfos } = await p1.cdp.send("Target.getTargets", { filter: [{ type: "tab", exclude: false }] });
+    await p1.cdp.send("Extensions.triggerAction", { id: p1.id, targetId: targetInfos.find((t) => t.url === meet.url()).targetId });
+  };
+  const tryStart = async (password, expect) => {
+    await triggerPhoenix();
+    await startSupport(p1.page, password);
+    await p1.page.waitForFunction((t) => document.querySelector("#startMsg").textContent === t, expect, { timeout: 20000 });
+    await p1.page.click("#startCancel");
+  };
+  step("  Start support set to Admin approval: the right password waits; the administrator denies, then allows");
+  const adminBrowser = await chromium.launch({ channel: "chromium", headless: !headed });
+  const adminPage = await adminBrowser.newPage();
+  adminPage.on("pageerror", (error) => errors.push(error.message));
+  await adminPage.goto(serverUrl);
+  await adminPage.fill("#username", "admin");
+  await adminPage.fill("#password", PASSWORD);
+  await adminPage.click("#authSubmit");
+  await adminPage.waitForFunction(() => [...document.querySelectorAll("#users tr")].some((r) => r.cells[0]?.textContent.includes("Phoenix")));
+  assert.deepEqual(await adminPage.$$eval("#admin thead th", (ths) => ths.map((t) => t.textContent)),
+    ["Name", "Status", "Devices", "Connected", "Start support", ""], "no First seen / Last seen; a Start support column");
+  const phoenixCell = () => adminPage.locator("#users tr").filter({ has: adminPage.locator("td:first-child", { hasText: "Phoenix" }) }).locator("td.support");
+  assert.equal(await phoenixCell().locator("select").inputValue(), "auto", "Automatic unless the administrator chooses");
+  await phoenixCell().locator("select").selectOption("approval");
+  await until(async () => (await accountRow(ids.Phoenix)).support_approval === true, "the setting to reach the server");
+  const supportWaiting = "Waiting for the administrator to allow Start support…";
+  const startAndWait = async () => {
+    await triggerPhoenix();
+    await startSupport(p1.page, "Phoenix-pw");
+    await p1.page.waitForFunction((t) => document.querySelector("#startMsg").textContent === t, supportWaiting, { timeout: 20000 });
+    await adminPage.bringToFront();
+    await phoenixCell().getByText("Wants to start support").waitFor({ timeout: 20000 });
+  };
+  await startAndWait();
+  assert.equal((await p1.status()).uploading, false, "nothing is sent before Allow");
+  await phoenixCell().getByRole("button", { name: "Deny" }).click();
+  await p1.page.waitForFunction(() => document.querySelector("#startMsg").textContent === "The administrator did not allow Start support.", null, { timeout: 20000 });
+  await p1.page.click("#startCancel");
+  await until(async () => (await p1.status()).capturing === false, "the denied Start support to let go of the tab");
+  await startAndWait();
+  await phoenixCell().getByRole("button", { name: "Allow" }).click();
+  await until(async () => (await p1.status()).uploading === true, "support to start after Allow", 20000);
+  assert.ok(await p1.page.isHidden("#startDialog[open]"), "the password dialog closed by itself");
+  await p1.page.click("#start");   // Stop support
+  await until(async () => (await p1.status()).capturing === false, "support to stop");
+  await adminBrowser.close();
+
+  step("  Start support: five wrong passwords, then even the right one is refused for a while");
+  for (let i = 0; i < 5; i++) await tryStart("not-it", "Incorrect password");
+  await tryStart("Phoenix-pw", "Too many wrong passwords. Try again in a few minutes.");
+  assert.equal((await p1.status()).capturing, false, "nothing was captured");
+  await p1.ctx.close();
+  step("  each website account used its own build and its own approved computers; passwords guarded Start support");
+
+  assert.deepEqual(errors, [], "no page errors");
   meeting.close();
   console.log("PASS");
 }

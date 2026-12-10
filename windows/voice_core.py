@@ -6,9 +6,11 @@ import hashlib
 import io
 import json
 import os
+import platform
 import queue
 import random
 import re
+import secrets
 import sys
 import threading
 import time
@@ -21,7 +23,9 @@ import numpy as np
 
 RATE = 16000  # Microphone audio is sent as 16 kHz 16-bit mono PCM.
 BLOCK = RATE // 10
-HERE = Path(__file__).resolve().parent
+# Beside the .exe when built with PyInstaller, so the console's config.json (the service address) is found there;
+# beside this file when run from source.
+HERE = Path(sys.executable).resolve().parent if getattr(sys, "frozen", False) else Path(__file__).resolve().parent
 APP_DIR = Path(os.getenv("VCA_HOME") or Path(os.getenv("APPDATA") or Path.home() / ".config") / "VideoChatAssistant")
 SILENT_LEVEL = 0.0001  # Below this the microphone sends silence: blocked by Windows, muted, or the wrong device.
 LIVE_TRIM = 10  # Seconds. Live translation lets go of the audio of finished sentences once it holds this much.
@@ -135,6 +139,23 @@ class ServiceError(Exception):
         self.status = status
 
 
+def device_id(path=None):
+    """This computer's device ID for signing in, made once and kept in device.json next to the settings (never in the
+    download, so unzipping an update keeps it). The service lets a known device straight in and asks the
+    administrator about a new one. Nothing about the computer is in it."""
+    path = Path(path or APP_DIR / "device.json")
+    try:
+        value = json.loads(path.read_text("utf-8")).get("device", "")
+        if re.fullmatch(r"[A-Za-z0-9_-]{16,128}", value or ""):
+            return value
+    except (OSError, ValueError, AttributeError):
+        pass
+    value = secrets.token_urlsafe(16)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"device": value}), "utf-8")
+    return value
+
+
 class ServiceClient:
     """The service device's API, with only the standard library."""
     def __init__(self, url, token=""):
@@ -152,7 +173,7 @@ class ServiceClient:
             raise ServiceError("Enter the service device URL")
         if isinstance(data, dict):
             data = json.dumps(data).encode()
-        headers = {"User-Agent": "VideoChatAssistant-Windows/1"}
+        headers = {"User-Agent": "VideoChatAssistant-Windows/" + platform.release()}
         if data is not None:
             headers["Content-Type"] = content_type
         if self.token:
@@ -176,9 +197,10 @@ class ServiceClient:
         return json.loads(body)
 
     def login(self, username, password, waiting=None, every=2.0):
-        """Sign in. An account that needs the administrator's approval for each sign-in waits for it here:
+        """Sign in from this computer. A computer the account has not used before waits for the administrator here:
         waiting(message) is told, and the service device is asked again every `every` seconds."""
-        result = self.json("POST", "/api/login", {"username": username, "password": password, "client": "desktop"})
+        result = self.json("POST", "/api/login", {"username": username, "password": password, "client": "desktop",
+                                                  "device": device_id()})
         ticket = result.get("ticket")  # Only the first answer has it.
         while result.get("waiting"):
             if waiting:

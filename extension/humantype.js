@@ -17,6 +17,21 @@
   }));
   const isLetter = ch => /^[A-Za-z]$/.test(ch);
 
+  // Which finger types each letter on QWERTY, so which hand. Fingers 0-3 are the left hand, 4-7 the right.
+  // Typing two letters with the same finger is the slowest move; alternating hands is the quickest. This
+  // bigram rhythm is the most audible part of real typing, so the pace between letters follows it.
+  const FINGER = {};
+  [["qaz", 0], ["wsx", 1], ["edc", 2], ["rfvtgb", 3], ["yhnujm", 4], ["ik", 5], ["ol", 6], ["p", 7]]
+    .forEach(([keys, f]) => [...keys].forEach(k => { FINGER[k] = f; }));
+  const bigramPace = (prev, ch) => {
+    if (!isLetter(prev) || !isLetter(ch)) return 1;
+    const a = FINGER[prev.toLowerCase()], b = FINGER[ch.toLowerCase()];
+    if (a === undefined || b === undefined || a === b && prev.toLowerCase() === ch.toLowerCase()) return 1;
+    if (a === b) return 1.25;                       // Same finger, different key: slow.
+    if (a < 4 === b < 4) return 1.06;               // Same hand, different finger: a little slower.
+    return 0.9;                                     // Hands alternate: quick.
+  };
+
   function mulberry32(seed) {
     let a = seed >>> 0;
     return () => {
@@ -48,6 +63,7 @@
       if (first) w *= 1.15;                          // Starting a word takes a little longer.
       else w *= 0.85;                                // Inside a word the fingers run on.
       if (ch === prev) w *= 0.7;                     // Double letters come quickly.
+      else w *= bigramPace(prev, ch);                // Same finger drags; alternating hands flies.
       if (/[A-Z!@#$%^&*()_+{}|:"<>?~]/.test(ch)) w *= 1.35;   // Shift.
       else if (/[0-9]/.test(ch)) w *= 1.2;
       else if (!/[a-z ]/i.test(ch)) w *= 1.25;       // Punctuation and other characters.
@@ -149,7 +165,43 @@
     return out.join("");
   }
 
-  const api = { plan, replay, mulberry32 };
+  /* Casual typing, as people write in a chat. Each message gets a few habits, picked at random, so some
+   * come out as written and others casual; each habit then applies most of the time, not every time:
+   * a sentence starts lowercase, "I" is "i", an apostrophe is left out ("dont", "im", "thats"), the last
+   * period and the periods ending lines are left out, the comma after "yeah", "so", "well"... is left out.
+   * Bold and code markers (** __ `) are always left out: typed as they are, they would show. Words and
+   * their order never change. Pure and seeded, like plan.
+   *
+   *   HumanType.casual(text, { rng }) -> text
+   */
+  const OWN_S = new Set(["it", "that", "what", "there", "here", "he", "she", "who", "let", "where", "how",
+    "everything", "nothing", "something", "everyone", "nobody"]);   // 's that is "is" or "us", not a possessive.
+  const NOT_WORDS = new Set(["were", "well", "ill", "hell", "shell", "wed", "id", "shed"]);   // Would read as another word.
+  function casual(text, opts = {}) {
+    const rng = opts.rng || Math.random;
+    const chance = p => rng() < p;
+    const habit = { starts: chance(0.6), i: chance(0.45), apostrophes: chance(0.4), endStop: chance(0.75),
+      lineStops: chance(0.5), commas: chance(0.4) };
+    let t = String(text ?? "")
+      .replace(/\*\*(?=\S)([^\n]*?\S)\*\*/g, "$1").replace(/__(?=\S)([^\n]*?\S)__/g, "$1").replace(/`([^`\n]+)`/g, "$1");
+    // A sentence, line or list item that starts with a capital letter, in a plain word (not "API", not "I").
+    t = t.replace(/(^|[.!?]["')\]]?[ \t]+|\n[ \t]*(?:(?:[-*•]|\d+[.)])[ \t]+)?)([A-Z][a-z]*(?:['’][a-z]+)?)(?![\w'’])/g,
+      (m, lead, word) => habit.starts && !/^I(['’]|$)/.test(word) && chance(0.85) ? lead + word[0].toLowerCase() + word.slice(1) : m);
+    if (habit.i) t = t.replace(/(?<![\w'’-])I(?![\w-])/g, m => chance(0.9) ? "i" : m);
+    if (habit.apostrophes) t = t.replace(/(?<![\w'’])([A-Za-z]+)['’](t|m|s|ve|re|ll|d)(?![\w'’])/g, (m, base, end) => {
+      const word = base + end, low = word.toLowerCase();
+      const fits = end === "t" ? /n$/i.test(base) : end === "s" ? OWN_S.has(base.toLowerCase()) : true;
+      return fits && !NOT_WORDS.has(low) && chance(0.8) ? word : m;
+    });
+    if (habit.commas) t = t.replace(/(?<![\w'’])(yeah|yes|no|so|well|ok|okay|honestly|actually|sure|right|oh|hey|hi|hello|thanks|anyway|also|basically|now),(?= )/gi,
+      (m, word) => chance(0.7) ? word : m);
+    // A period that ends a line, or the text; not one of "...", and not after a digit ("version 2.").
+    if (habit.lineStops) t = t.replace(/(?<![.\d])\.(?=[ \t]*\n)/g, m => chance(0.8) ? "" : m);
+    if (habit.endStop) t = t.replace(/(?<![.\d])\.(\s*)$/, "$1");
+    return t;
+  }
+
+  const api = { plan, replay, mulberry32, casual };
   if (typeof module === "object" && module.exports) module.exports = api;
   else root.HumanType = api;
 })(typeof self !== "undefined" ? self : this);

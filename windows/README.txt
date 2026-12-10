@@ -18,6 +18,28 @@ To process on this computer instead of the service device, also run
 install-local.bat. The models download the first time they are used:
 Whisper Large V3 is 3.1 GB and Kokoro 82M is 354 MB.
 
+Build a standalone .exe (optional, for administrators)
+------------------------------------------------------
+To hand users a single app they can run without installing Python, build
+it on a Windows machine:
+1. Run build.bat. It reuses install.bat's .venv, adds PyInstaller, and
+   produces dist\VideoChatAssistant\VideoChatAssistant.exe.
+2. Ship the whole dist\VideoChatAssistant folder. On the service device,
+   this folder is picked up automatically: the console's "Windows"
+   download then serves the built app (with config.json, the service
+   address, dropped beside the .exe) instead of the Python source.
+The build is for processing on the service device. On-device models
+(faster-whisper, kokoro-onnx) are not bundled; to use them, run from
+source with install-local.bat.
+
+Answer length
+-------------
+Under "Answers", "Answer length" sets how many sentences an answer has.
+It is one setting for your account, shared with the browser extension and
+the web console: change it in any of them and the others follow. (The
+Windows app itself translates; the setting shapes the answers the
+extension and Q&A window generate.)
+
 Connect
 -------
 Under "Service device", enter the URL, your name and your password, and
