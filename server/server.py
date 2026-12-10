@@ -390,7 +390,9 @@ class Assistant:
             raise ValueError(CLAUDE_SETUP)
         if model not in CLAUDE_MODELS:
             raise ValueError("Unknown Claude model")
-        config = CLAUDE_DIR if user["admin"] else CLAUDE_DIR / f"user-{user['id']}"
+        # The built-in administrator keeps the directory it always had; every other account, administrators made
+        # later included, has its own.
+        config = CLAUDE_DIR if user["admin"] and user["username"] == "admin" else CLAUDE_DIR / f"user-{user['id']}"
         work = config / "work"  # An empty directory, so Claude Code finds no project files or CLAUDE.md.
         config.mkdir(mode=0o700, parents=True, exist_ok=True)
         config.chmod(0o700)
@@ -1045,8 +1047,16 @@ async def set_permission(request, admin):
         fail(409, "An operator's permission cannot be changed")
     if user["status"] != "approved" or legacy_device(user):
         fail(409, "Approve the account before changing its permission")
+    # The administrator asking may have lost the permission since this request was checked, for example to another
+    # administrator changing theirs at the same moment.
+    if not app.store.one("SELECT 1 FROM users WHERE id=? AND admin=1", (request[USER]["id"],)):
+        fail(403, "Administrator access required")
     if bool(user["admin"]) != admin:
-        app.store.write("UPDATE users SET admin=? WHERE id=?", (int(admin), user["id"]))
+        # A demotion never leaves no administrator: the check and the change are one statement.
+        changed = app.store.write("UPDATE users SET admin=? WHERE id=? AND (?=1 OR (SELECT COUNT(*) FROM users WHERE admin=1)>1)",
+                                  (int(admin), user["id"], int(admin))).rowcount
+        if not changed:
+            fail(409, "There must always be an administrator")
         await app.sign_out(user["id"], b"Permission changed")
     return web.json_response({"ok": True, "admin": admin})
 

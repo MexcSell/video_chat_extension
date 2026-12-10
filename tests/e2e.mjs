@@ -180,6 +180,11 @@ async function main() {
   assert.deepEqual([repoConfig.name, repoConfig.username, repoConfig.token], ["", "", ""], "the repository's own config.json is an unprovisioned placeholder");
   const operator = async () => (await (await adminApi("/api/admin/users")).json()).users.find((u) => u.operator && u.label === "luca");
   const luca = await operator();
+  // A computer an account has not used before waits for the administrator only under Admin approval
+  // (Automatic lets it in). The device steps hold the account there while its new computers ask.
+  const holdNewDevices = async (uid, on) =>
+    assert.equal((await adminApi(`/api/admin/users/${uid}`, "PUT", { support_approval: on })).status, 200);
+  await holdNewDevices(luca.id, true);
   assert.ok(luca && !luca.device_id, "the operator is listed, no device id");
 
   step("Loading the stamped build in Chromium");
@@ -209,6 +214,7 @@ async function main() {
   await popup.waitForFunction((text) => document.querySelector("#gate").textContent === text, GATE.waiting, { timeout: 30000 });
   assert.ok(await popup.isHidden("#controls"), "nothing to use while the new device waits");
   await answerAsk(luca.id, true);
+  await holdNewDevices(luca.id, false);
   await popup.waitForFunction(() => document.querySelector("#opName").textContent === "luca", null, { timeout: 30000 });
   assert.equal((await accountRow(luca.id)).devices.length, 1, "allowing it put this computer on luca's devices");
   await until(async () => (await status()).connected, "the extension to connect");
@@ -610,6 +616,7 @@ async function main() {
     ids[name] = (await (await adminApi("/api/admin/users")).json()).users.find((u) => u.username === name).id;
     assert.equal((await adminApi(`/api/admin/users/${ids[name]}`, "PUT", { status: "approved" })).status, 200);
     assert.equal((await accountRow(ids[name])).devices.length, 1, "the computer it signed up from came with the approval");
+    await holdNewDevices(ids[name], true);
   }
   const unzipFile = (file, folder) => {
     execFileSync(python, ["-m", "zipfile", "-e", file, join(work, folder)]);
@@ -734,6 +741,7 @@ async function main() {
   const adminBrowser = await chromium.launch({ channel: "chromium", headless: !headed });
   const adminPage = await adminBrowser.newPage();
   adminPage.on("pageerror", (error) => errors.push(error.message));
+  for (const name of ["Alex", "Phoenix"]) await holdNewDevices(ids[name], false);
   await adminPage.goto(serverUrl + "/#accounts");
   await adminPage.fill("#username", "admin");
   await adminPage.fill("#password", PASSWORD);

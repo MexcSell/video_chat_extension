@@ -656,6 +656,20 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
         msg = await stream.receive(timeout=5)
         self.assertEqual(msg.type, aiohttp.WSMsgType.CLOSE)
 
+    async def test_two_administrators_demoting_each_other_leave_one(self):
+        await self.member("Alex", "alex-password")
+        alex, admin_id = await self.uid("Alex"), await self.uid("admin")
+        await self.call("PUT", f"/api/admin/users/{alex}", self.admin, {"admin": True})
+        promoted = (await self.call("POST", "/api/login", data={"username": "Alex", "password": "alex-password", "client": "extension"}))["token"]
+        async def demote(key, uid):
+            async with self.client.put(f"/api/admin/users/{uid}", json={"admin": False}, headers={"Authorization": "Bearer " + key}) as r:
+                return r.status
+        statuses = await asyncio.gather(demote(self.admin, alex), demote(promoted, admin_id))
+        # One goes through; the other finds its sender no longer an administrator (signed out, or refused).
+        self.assertEqual(sorted(statuses)[0], 200, statuses)
+        self.assertIn(sorted(statuses)[1], (401, 403), statuses)
+        self.assertEqual(self.service[APP].store.one("SELECT COUNT(*) FROM users WHERE admin=1")[0], 1)
+
     async def test_permission_applies_only_to_approved_people(self):
         await self.call("POST", "/api/signup", status=201, data={"username": "Waiting", "password": "waiting-pw"})
         await self.call("PUT", f"/api/admin/users/{await self.uid('Waiting')}", self.admin, {"admin": True}, status=409)
