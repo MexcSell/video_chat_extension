@@ -312,6 +312,46 @@ action("newCase", "qaMsg", async () => {
   $("ask").focus();
 });
 
+// ---- Pages ----
+// Administrators move between three pages with the tabs in the top bar: Home (Questions & answers, Learning),
+// Models (Models, Windows app) and Accounts (Accounts, Operators). The page is in the address (#models), so
+// reload and Back keep it. Everyone else has Home only.
+const PAGES = ["home", "models", "accounts"];
+function showPage(name) {
+  if (!me?.admin || !PAGES.includes(name)) name = "home";
+  for (const page of document.querySelectorAll("#workspace > .page")) page.hidden = page.dataset.page !== name;
+  for (const tab of document.querySelectorAll("#pages a")) {
+    if (tab.dataset.page === name) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
+}
+window.addEventListener("hashchange", () => showPage(location.hash.slice(1)));
+
+// ---- Change password: each account changes its own, next to its name ----
+function passwordDialog() {
+  const dialog = $("passwordDialog");
+  for (const id of ["currentPassword", "newPassword", "repeatPassword"]) $(id).value = "";
+  message("passwordMsg");
+  dialog.showModal();
+  $("currentPassword").focus();
+}
+$("changePassword").onclick = passwordDialog;
+$("passwordCancel").onclick = () => $("passwordDialog").close();
+$("passwordForm").onsubmit = async e => {
+  e.preventDefault();
+  if ($("newPassword").value !== $("repeatPassword").value) {
+    message("passwordMsg", "The new password and its repeat differ.", true); $("repeatPassword").focus(); return;
+  }
+  $("passwordSave").disabled = true;
+  message("passwordMsg");
+  try {
+    await api("/api/me/password", "PUT", {current: $("currentPassword").value, password: $("newPassword").value});
+    $("passwordDialog").close();
+    message("qaMsg", "Password changed. Your other sign-ins with the old password have ended; your extensions stay signed in.");
+  } catch (err) { message("passwordMsg", err.message, true); }
+  finally { $("passwordSave").disabled = false; }
+};
+
 // Every card can be minimized to its title. The choice is kept in this browser.
 function minimizers() {
   let saved = [];
@@ -587,6 +627,7 @@ function reconnectEvents() {
 }
 function enterView(user) {
   actAs = user.id;
+  if (location.hash !== "#home") location.hash = "home";   // Their Questions & answers are on Home.
   selected = latest = null; pinned = false; eventsDuringLoad = null;
   $("viewWho").textContent = user.label || user.username;
   $("viewBanner").hidden = false;
@@ -631,7 +672,10 @@ async function refreshUsers(force) {
     // An operator row is named by its label (the display name). A human account, or the administrator,
     // has a username.
     const isOperator = !!user.operator && !user.admin;
+    const isMe = user.id === me.id;
     const name = user.label || user.username || "";
+    const waits = (user.sign_ins || []).length + (user.support_asks || []).length + (user.status === "pending" ? 1 : 0);
+    if (waits) row.className = "waiting";
     const nameCell = row.insertCell();
     if (isOperator) {
       const input = document.createElement("input");
@@ -646,18 +690,49 @@ async function refreshUsers(force) {
         catch (err) { message("userMsg", err.message, true); input.value = name; }
       };
       nameCell.append(input);
-      nameCell.append(Object.assign(document.createElement("span"), {className: "optag", textContent: "Operator",
-        title: "A named operator with their own extension build"}));
-    } else nameCell.textContent = name;
-    const statusCell = row.insertCell();
-    statusCell.textContent = user.admin ? "Administrator" : user.status;
-    statusCell.className = "st " + (user.admin ? "approved" : user.status);
+    } else nameCell.append(Object.assign(document.createElement("div"), {className: "who", textContent: name}));
+    const tags = document.createElement("div");
+    tags.className = "tags";
+    const tag = (text, kind, title = "") =>
+      tags.append(Object.assign(document.createElement("span"), {className: "tag " + kind, textContent: text, title}));
+    if (isOperator) tag("Operator", "optag", "A named operator with their own extension build");
+    if (user.status === "pending") tag("Awaiting approval", "pending");
+    else if (user.status === "declined") tag("Declined", "declined");
+    if (isMe) tag("You", "you");
+    if (tags.childElementCount) nameCell.append(tags);
+    // Permission: a user, or an administrator, who manages models and every account. The administrator changes
+    // it for approved people; never their own, and an operator's build stays a user.
+    const permission = row.insertCell();
+    const fixed = (text, title) => permission.append(Object.assign(document.createElement("span"), {className: "fixed", textContent: text, title}));
+    if (isMe) fixed("Administrator", "You cannot change your own permission");
+    else if (isOperator) fixed("User", "An operator is always a user");
+    else if (user.status !== "approved") fixed("User", "Approve the account to change its permission");
+    else {
+      const choice = document.createElement("select");
+      choice.setAttribute("aria-label", "Permission of " + name);
+      for (const [value, label] of [["user", "User"], ["admin", "Administrator"]])
+        choice.append(new Option(label, value, false, (value === "admin") === !!user.admin));
+      choice.onchange = async () => {
+        const admin = choice.value === "admin";
+        const ask = admin ? "Make " + name + " an administrator? They can manage models and every account."
+          : "Make " + name + " a user? They lose the Models and Accounts pages.";
+        if (!confirm(ask + " " + name + " is signed out and signs in again with the new permission.")) {
+          choice.value = user.admin ? "admin" : "user"; choice.blur(); return;
+        }
+        try {
+          await api("/api/admin/users/" + user.id, "PUT", {admin});
+          message("userMsg", name + " is now " + (admin ? "an administrator." : "a user."));
+        } catch (err) { message("userMsg", err.message, true); }
+        choice.blur(); await refreshUsers(true);
+      };
+      permission.append(choice);
+    }
     // Devices: the computers this account may sign in from, and sign-ins from new ones waiting for an answer.
     // The administrator is never held by a device.
     const devicesCell = row.insertCell();
 
-    // TODO luca
-    if (user.admin) devicesCell.textContent = "—";
+    if (user.admin) devicesCell.append(Object.assign(document.createElement("span"), {className: "fixed", textContent: "—",
+      title: "An administrator is never asked to allow a computer"}));
     else {
       const list = document.createElement("div");
       list.className = "devices";
@@ -742,7 +817,29 @@ async function refreshUsers(force) {
       }
       support.append(line);
     }
+    // Extensions: the builds of this account. Every download is a new build, and they all work at once.
+    const buildsCell = row.insertCell();
+    const builds = document.createElement("div");
+    builds.className = "builds";
+    const count = user.builds ?? 0;
+    builds.append(Object.assign(document.createElement("span"), {className: count ? "" : "fixed",
+      textContent: count === 0 ? "None" : count === 1 ? "1 build" : count + " builds"}));
+    if (count) {
+      const revoke = document.createElement("button");
+      revoke.textContent = "Revoke"; revoke.className = "danger";
+      revoke.title = "Stop every extension build of " + name + ", for a lost or shared build";
+      revoke.onclick = async () => {
+        if (!confirm("Revoke " + (count === 1 ? "the extension build" : "all " + count + " extension builds") + " of " + name
+          + "? They stop working at once. " + (isOperator ? "Use Rotate build to send a new one." : name + " can download a new one from the website."))) return;
+        try { await api("/api/admin/users/" + user.id + "/builds", "DELETE"); message("userMsg", "Revoked the extension builds of " + name + "."); }
+        catch (err) { message("userMsg", err.message, true); }
+        await refreshUsers(true);
+      };
+      builds.append(revoke);
+    }
+    buildsCell.append(builds);
     const controls = row.insertCell();
+    controls.className = "controls";
     // Awaiting approval: approve or decline. Approved or declined: Cancel undoes that, and the account
     // awaits approval again (an approved one is signed out at once).
     // Operators are approved when created and are removed with Delete, not approved or declined.
@@ -770,8 +867,9 @@ async function refreshUsers(force) {
     view.title = "Open " + name + "'s questions & answers below, and act as them";
     view.onclick = () => enterView(user);
     controls.append(view);
-    // Reset an account's password (for an operator, the one asked at Start support). Not the administrator's own.
-    if (!user.admin) {
+    // Reset an account's password (for an operator, the one asked at Start support). Not your own: Change password
+    // in the top bar does that, with the current one.
+    if (!isMe) {
       const reset = document.createElement("button");
       reset.textContent = "Reset password";
       reset.title = "Set a new password for " + user.username + " (they are signed out)";
@@ -805,6 +903,7 @@ async function refreshUsers(force) {
     if (!user.admin) {
       const del = document.createElement("button");
       del.textContent = "Delete";
+      del.className = "danger";
       del.title = "Remove " + name + " with everything stored for it";
       del.onclick = async () => {
         if (!confirm("Delete " + name + "? " + (isOperator ? "They are signed out, and their questions and answers are deleted. Their build stops working."
@@ -820,6 +919,13 @@ async function refreshUsers(force) {
     return row;
   });
   $("users").replaceChildren(...rows);
+  // The Accounts tab counts what waits for an answer: accounts to approve, new computers, Start support.
+  const waiting = users.reduce((n, u) => n + (u.sign_ins || []).length + (u.support_asks || []).length + (u.status === "pending" ? 1 : 0), 0);
+  $("waiting").hidden = !waiting;
+  $("waiting").textContent = waiting;
+  $("waiting").setAttribute("aria-label", waiting + " waiting for you");
+  $("waiting").title = waiting + " waiting for you: accounts to approve, sign-ins from new computers, Start support";
+  document.title = (waiting ? "(" + waiting + ") " : "") + "Video Chat Assistant";
 }
 (async () => {
   try { me = await api("/api/me"); } catch { $("auth").hidden = false; return; }
@@ -846,8 +952,11 @@ async function refreshUsers(force) {
         : "Unzip it on Windows, run install.bat, then start.bat. Needs Python 3.10 to 3.13 from python.org.");
     }
   }).catch(() => {});
+  $("changePassword").hidden = !!me.operator;   // An operator's password is set by the administrator.
+  $("pages").hidden = !me.admin;
+  showPage(location.hash.slice(1));
   if (me.admin) {   // Only administrators manage models and see other users.
-    $("models").hidden = $("admin").hidden = $("service").hidden = false;
+    $("models").hidden = $("admin").hidden = $("service").hidden = $("windows").hidden = false;
     modelSettings().catch(err => message("modelMsg", err.message, true));
     listModels().catch(err => message("modelMsg", err.message, true));
     const refresh = () => refreshUsers().catch(err => message("userMsg", err.message, true));

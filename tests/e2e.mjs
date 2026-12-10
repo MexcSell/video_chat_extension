@@ -77,11 +77,11 @@ async function inOffscreen(browser, expression) {
   return result.result.value;
 }
 
-// Where the right-hand column (Accounts, Q&A, Learning…) sits within the page layout, in whole pixels.
-const columns = (page) => page.evaluate(() => {
-  const box = (q) => document.querySelector(q).getBoundingClientRect();
-  return { left: Math.round(box(".right").left - box(".layout").left), width: Math.round(box(".right").width), full: Math.round(box(".layout").width) };
-});
+// The console's page tabs as shown (none for a website account), and the page that is open.
+const pages = (page) => page.evaluate(() => ({
+  tabs: document.querySelector("#pages").hidden ? [] : [...document.querySelectorAll("#pages a")].map((a) => a.firstChild.textContent),
+  open: document.querySelector("#workspace > .page:not([hidden])")?.dataset.page,
+}));
 async function until(check, what, timeout = 20000, every = 250) {
   const deadline = Date.now() + timeout;
   for (;;) {
@@ -425,13 +425,16 @@ async function main() {
   await consolePage.fill("#username", "admin");
   await consolePage.fill("#password", PASSWORD);
   await consolePage.click("#authSubmit");
+  await consolePage.waitForSelector("#pages", { state: "visible" });
+  assert.deepEqual(await pages(consolePage), { tabs: ["Home", "Models", "Accounts"], open: "home" }, "the administrator starts on Home");
+  await consolePage.click('#pages a[data-page="accounts"]');
   await consolePage.waitForSelector("#operatorName", { state: "visible" });
+  assert.equal((await pages(consolePage)).open, "accounts", "Accounts holds the Accounts list and Operators");
   assert.equal(await consolePage.locator("#downloadNone, #downloadSmall, #svcPassword").count(), 0, "the generic and small-STT downloads and the service password are gone");
   assert.equal((await fetch(serverUrl + "/download/extension.zip", { headers: { Authorization: "Bearer " + admin } })).ok, false, "no generic extension download");
   assert.equal(await consolePage.locator("#profileCard, #profile, #extension").count(), 0, "no profile card and no Chrome extension card");
   assert.ok(await consolePage.isVisible("header #downloadMine"), "Download my extension sits in the top bar");
   assert.equal(await consolePage.evaluate(() => document.querySelector("#downloadMine").nextElementSibling.id), "who", "left of the name");
-  assert.ok((await columns(consolePage)).left > 200, "the administrator keeps the left column (Models, Operators, Windows app)");
   await consolePage.waitForFunction(() => [...document.querySelectorAll("#users input.devname")].some((i) => i.value === "luca"));
   const rowFor = async (name) => {
     const index = await consolePage.evaluate((n) => [...document.querySelectorAll("#users tr")].findIndex((r) => r.querySelector("input.devname")?.value === n), name);
@@ -471,7 +474,8 @@ async function main() {
   await consolePage.waitForFunction(() => ![...document.querySelectorAll("#users input.devname")].some((i) => i.value === "mina2"));
   assert.ok(await rowFor("luca"), "the loaded operator is untouched");
   step("  created mina (duplicate refused), renamed, rotated, deleted; the zip carries mina's own token");
-  // The administrator manages models and how often call audio is sent. The page has its icon.
+  // The administrator manages models and how often call audio is sent, on the Models page. The page has its icon.
+  await consolePage.click('#pages a[data-page="models"]');
   await consolePage.waitForFunction(() => document.querySelector("#audioEvery").value !== "");
   assert.ok(await consolePage.isVisible("#models"), "the Models card is shown to the administrator");
   assert.equal(await consolePage.inputValue("#audioEvery"), "0");
@@ -487,6 +491,7 @@ async function main() {
   });
   assert.equal(icon, "200 image/png");
   const picture = process.argv.indexOf("--screenshot");
+  if (picture > 0) await consolePage.click('#pages a[data-page="accounts"]');
   if (picture > 0) await consolePage.locator("#service").screenshot({ path: process.argv[picture + 1].replace(/\.png$/, "-console.png") });
   await consolePage.close();
 
@@ -647,8 +652,8 @@ async function main() {
   await answerAsk(ids.Alex, true, "website");
   await websitePage.waitForSelector("#downloadMine", { state: "visible", timeout: 20000 });
   assert.ok(await websitePage.isHidden("#service"), "a website account does not see the Operators card");
-  const alexColumns = await columns(websitePage);
-  assert.deepEqual([alexColumns.left, alexColumns.width], [0, alexColumns.full], "nothing on the left for a website account: Q&A and Learning use the full width");
+  assert.deepEqual(await pages(websitePage), { tabs: [], open: "home" }, "a website account has Home only, with no page tabs");
+  assert.ok(await websitePage.isVisible("#changePassword"), "a website account can change its own password next to its name");
   const alexDevices = (await accountRow(ids.Alex)).devices.length;
   assert.equal(alexDevices, 2, "sign-up computer + this Chrome");
   const alex1 = await download(websitePage, "alex-1");
@@ -668,14 +673,14 @@ async function main() {
   assert.equal((await accountRow(ids.Alex)).devices.length, alexDevices, "no device was added: one computer, one approval");
   await until(async () => { const row = await accountRow(ids.Alex); return row.website && row.extension === "connected"; }, "Alex's website and extension to show as connected");
 
-  step("  Downloading again: the previous build is revoked; the new one, in the same Chrome, adopts the same device with no Allow");
+  step("  Downloading again: the previous build keeps working; the new one, in the same Chrome, adopts the same device with no Allow");
   await alexSite.waitForSelector("#downloadMine", { state: "visible" });
   const alex2 = await download(alexSite, "alex-2");
   assert.notEqual(alex2.config.token, alex1.config.token);
-  await until(async () => (await inOffscreen(a1.cdp, "loginState")) === "revoked", "Alex's previous build to be revoked", 20000);
-  await a1.page.goto(a1.url);
-  await a1.gate(GATE.revoked);
-  assert.equal(await alexSite.evaluate(() => fetch("/api/me").then((r) => r.status)), 200, "the website stays signed in: only the old build was signed out");
+  assert.equal((await accountRow(ids.Alex)).builds, 2, "two builds of one account");
+  await sleep(1500);
+  assert.equal(await inOffscreen(a1.cdp, "loginState"), "ok", "the first build is still signed in");
+  assert.equal((await accountRow(ids.Alex)).extension, "connected");
   await a1.ctx.close();
   const a2 = await signIn(alex2, alexProfile, "Alex");
   const site2 = await a2.ctx.newPage();
@@ -729,13 +734,13 @@ async function main() {
   const adminBrowser = await chromium.launch({ channel: "chromium", headless: !headed });
   const adminPage = await adminBrowser.newPage();
   adminPage.on("pageerror", (error) => errors.push(error.message));
-  await adminPage.goto(serverUrl);
+  await adminPage.goto(serverUrl + "/#accounts");
   await adminPage.fill("#username", "admin");
   await adminPage.fill("#password", PASSWORD);
   await adminPage.click("#authSubmit");
   await adminPage.waitForFunction(() => [...document.querySelectorAll("#users tr")].some((r) => r.cells[0]?.textContent.includes("Phoenix")));
   assert.deepEqual(await adminPage.$$eval("#admin thead th", (ths) => ths.map((t) => t.textContent)),
-    ["Name", "Status", "Devices", "Connected", "Start support", ""], "no First seen / Last seen; a Start support column");
+    ["Name", "Permission", "Devices", "Connected", "Start support", "Extensions", "Actions"], "Permission instead of Status; an Extensions column");
   const phoenixCell = () => adminPage.locator("#users tr").filter({ has: adminPage.locator("td:first-child", { hasText: "Phoenix" }) }).locator("td.support");
   assert.equal(await phoenixCell().locator("select").inputValue(), "auto", "Automatic unless the administrator chooses");
   await phoenixCell().locator("select").selectOption("approval");

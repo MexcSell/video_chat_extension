@@ -4,7 +4,8 @@
 <script src="/panel-ui.js" defer></script><script src="/console.js" defer></script></head>
 <body>
 <header><div class="wrap mast"><h1><img class="mark" src="/favicon.ico" alt=""> Video Chat Assistant</h1>
-<div class="identity" id="identity" hidden><span id="connection" class="status">Connecting</span><button id="downloadMine" hidden>Download my extension</button><b id="who"></b><button id="logout">Sign out</button></div></div></header>
+<nav id="pages" class="pages" aria-label="Pages" hidden><a href="#home" data-page="home">Home</a><a href="#models" data-page="models">Models</a><a href="#accounts" data-page="accounts">Accounts<span id="waiting" class="badge" hidden></span></a></nav>
+<div class="identity" id="identity" hidden><span id="connection" class="status">Connecting</span><button id="downloadMine" hidden title="Each download is a new build for this account. Builds you downloaded before keep working.">Download my extension</button><b id="who"></b><button id="changePassword" title="Change the password you sign in with">Change password</button><button id="logout">Sign out</button></div></div></header>
 <main class="wrap">
 <section id="auth" class="card auth" hidden><h2 id="authTitle">Sign in</h2>
 <form id="authForm"><label>Username<input id="username" required maxlength="64" autocomplete="username"></label>
@@ -12,36 +13,9 @@
 <button id="authSubmit" class="primary">Sign in</button></form>
 <button id="authSwitch" class="link">Create an account</button><p id="authMsg" role="status"></p></section>
 <div id="workspace" hidden>
-<div class="pagehead"><h2>Workspace</h2></div>
-<div class="layout"><aside>
-<section id="models" class="card" hidden><h3>Models</h3><p>These settings apply to every account.</p>
-<label>Speech model<select id="speech"></select></label>
-<div class="actions"><button id="load">Load model</button><button id="unload">Unload</button></div><small id="speechStatus"></small>
-<label>Send call audio every (ms)<input id="audioEvery" type="number" min="0" max="3000" step="100" inputmode="numeric"></label>
-<div class="actions"><button id="saveAudioEvery">Save</button></div><small>From 0 to 3000 ms. 0 sends the audio as soon as it is compressed. Applies to the service-device method from the next Start support.</small>
-<div id="voiceModels" hidden><hr><h4>Windows app</h4><p>Used when the Windows app processes on the service device.</p>
-<label>Speech → English text<select id="translate"></select></label>
-<div class="actions"><button id="loadTranslate">Load model</button><button id="unloadTranslate">Unload</button></div><small id="translateStatus"></small>
-<label>English text → English voice<select id="voice"><option value="kokoro-82m">Kokoro 82M · kokoro-82m</option></select></label>
-<div class="actions"><button id="loadVoice">Load model</button><button id="unloadVoice">Unload</button></div><small id="voiceStatus"></small>
-<label>Typing speed (keys per second)<input id="cps" type="number" min="0" max="30" step="1" inputmode="numeric"></label>
-<div class="actions"><button id="saveTyping">Save</button></div><small id="typingStatus" role="status">The Windows app and the extension's Typing follow this setting. From 0 to 30 keys per second; 0 puts the text in all at once.</small>
-<label class="check"><input type="checkbox" id="casual"> Type casually, as people do in a chat</label><small id="casualStatus" role="status">The extension's Typing now and then starts a sentence lowercase, writes "i", leaves out apostrophes ("dont", "im") and the last period, and leaves out ** and ` marks. Some messages stay as written.</small></div>
-<hr><label>LLM endpoint<input id="endpoint" type="url" spellcheck="false"></label><button id="saveEndpoint">Save endpoint</button>
-<label>LLM model<select id="llm"></select></label>
-<div class="actions"><button id="saveLlm">Save model</button><button id="listLlm">Refresh list</button><button id="connectGpt">Connect ChatGPT</button></div><small id="modelMsg" role="status"></small>
-<div id="gptLogin" hidden>Open <a href="https://auth.openai.com/codex/device" target="_blank" rel="noopener noreferrer">ChatGPT device sign-in</a> and enter <strong id="gptCode"></strong> to let approved accounts use this plan.</div>
-<small id="gptStatus" role="status"></small></section>
-<section id="service" class="card" hidden><h3>Operators</h3><p>Each operator gets their own extension build, stamped with their name and sign-in. Create one, then send them the download. Rotate build replaces it: the old build stops working.</p>
-<label>Add operator<input id="operatorName" maxlength="64" autocomplete="off" placeholder="Name"></label>
-<label>Their password<input id="operatorPassword" type="password" maxlength="256" autocomplete="new-password" placeholder="Asked at Start support"></label>
-<div class="actions"><button id="createOperator" class="primary">Create &amp; download</button></div><small id="operatorMsg" role="status"></small></section>
-<section id="windows" class="card" hidden><h3>Windows app</h3><p>Turns your speech into English, then types it into the box you are in or speaks it with an English voice. Shown to administrators only.</p>
-<a class="button" id="downloadWindows" href="/download/windows.zip" download>Windows ↓</a>
-<small id="windowsMsg">Unzip it on Windows, run <b>install.bat</b>, then <b>start.bat</b>. Needs Python 3.10 to 3.13 from python.org.</small></section>
-</aside><div class="right">
-<section id="admin" class="card" hidden><div class="cardhead"><h3>Accounts</h3></div><div class="tablewrap"><table><thead><tr><th>Name</th><th>Status</th><th>Devices</th><th>Connected</th><th>Start support</th><th></th></tr></thead><tbody id="users"></tbody></table></div><small id="userMsg" role="status"></small></section>
+<div id="page-home" class="page" data-page="home">
 <div id="viewBanner" class="viewbar" hidden>Viewing <strong id="viewWho"></strong>'s account — the Questions &amp; answers below are theirs, and every button here acts on their account. <button id="viewExit" type="button">Return to my account</button></div>
+<div class="home">
 <section id="qa" class="card qa"><div class="cardhead"><h3>Questions &amp; answers</h3><div class="stack"><button id="open">Open window ↗</button><button id="newCase" title="Start a new conversation">New</button></div></div>
 <div class="casebar"><label>Video chat case<select id="cases"></select></label><label class="length" title="How many sentences an answer has. It applies to your account everywhere: the extension, the Q&amp;A window and this page.">Answer length<select id="sentences"><option value="1">1 sentence</option><option value="2">2 sentences</option><option value="3">3 sentences</option><option value="4">4 sentences</option><option value="5">5 sentences</option><option value="6">6 sentences</option><option value="7">7 sentences</option><option value="8">8 sentences</option><option value="9">9 sentences</option><option value="10">10 sentences</option><option value="11">11 sentences</option><option value="12">12 sentences</option><option value="13">13 sentences</option><option value="14">14 sentences</option><option value="15">15 sentences</option><option value="16">16 sentences</option><option value="17">17 sentences</option><option value="18">18 sentences</option><option value="19">19 sentences</option><option value="20">20 sentences</option><option value="21">21 sentences</option><option value="22">22 sentences</option><option value="23">23 sentences</option><option value="24">24 sentences</option><option value="25">25 sentences</option><option value="26">26 sentences</option><option value="27">27 sentences</option><option value="28">28 sentences</option><option value="29">29 sentences</option><option value="30">30 sentences</option></select></label><label class="length" title="How deeply the model thinks before answering. low is fastest and replies right away with no thinking; higher levels think more first. It applies to your account everywhere.">Depth of thinking<select id="effort"><option value="low">Low · fastest</option><option value="medium">Medium</option><option value="high">High</option></select></label><button id="deleteCase">Delete case</button></div>
 <div id="panel"></div><form class="ask" id="askForm"><input id="ask" aria-label="Question" placeholder="Type a question…" maxlength="20000" required><button type="button" id="typeAsk" class="typ" title="Type the question box's text into the page last used in the browser with the extension (F8 · F8 or Esc stops it)"><span>Typing</span> <kbd>F8</kbd></button><button class="primary">Ask</button></form>
@@ -56,5 +30,46 @@
 accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.pptx,.xlsx,.odt,.odp,.ods,.txt,.md,.csv,.tsv,.json,.xml,.yaml,.yml,.html,.htm,.srt,.vtt,.mkv,.m4a,.opus"></label>
 <label class="pick">Analysis model<select id="learnModel"></select></label><button id="learn" class="primary">Learn</button></div></form>
 <small id="learnMsg" role="status"></small></section>
-</div></div></div>
+</div></div>
+<div id="page-models" class="page" data-page="models" hidden>
+<div class="pagehead"><h2>Models</h2><p>What the service runs. Every setting here applies to every account.</p></div>
+<div class="cols">
+<section id="models" class="card" hidden><h3>Models</h3><p>Speech, answers and learning, for every account.</p>
+<label>Speech model<select id="speech"></select></label>
+<div class="actions"><button id="load">Load model</button><button id="unload">Unload</button></div><small id="speechStatus"></small>
+<label>Send call audio every (ms)<input id="audioEvery" type="number" min="0" max="3000" step="100" inputmode="numeric"></label>
+<div class="actions"><button id="saveAudioEvery">Save</button></div><small>From 0 to 3000 ms. 0 sends the audio as soon as it is compressed. Applies to the service-device method from the next Start support.</small>
+<hr><label>LLM endpoint<input id="endpoint" type="url" spellcheck="false"></label><button id="saveEndpoint">Save endpoint</button>
+<label>LLM model<select id="llm"></select></label>
+<div class="actions"><button id="saveLlm">Save model</button><button id="listLlm">Refresh list</button><button id="connectGpt">Connect ChatGPT</button></div><small id="modelMsg" role="status"></small>
+<div id="gptLogin" hidden>Open <a href="https://auth.openai.com/codex/device" target="_blank" rel="noopener noreferrer">ChatGPT device sign-in</a> and enter <strong id="gptCode"></strong> to let approved accounts use this plan.</div>
+<small id="gptStatus" role="status"></small></section>
+<section id="windows" class="card" hidden><h3>Windows app</h3><p>Turns your speech into English, then types it into the box you are in or speaks it with an English voice. Any approved account can sign in to it.</p>
+<a class="button" id="downloadWindows" href="/download/windows.zip" download>Windows ↓</a>
+<small id="windowsMsg">Unzip it on Windows, run <b>install.bat</b>, then <b>start.bat</b>. Needs Python 3.10 to 3.13 from python.org.</small>
+<div id="voiceModels" hidden><hr><h4>On the service device</h4><p>Used when the Windows app processes on the service device.</p>
+<label>Speech → English text<select id="translate"></select></label>
+<div class="actions"><button id="loadTranslate">Load model</button><button id="unloadTranslate">Unload</button></div><small id="translateStatus"></small>
+<label>English text → English voice<select id="voice"><option value="kokoro-82m">Kokoro 82M · kokoro-82m</option></select></label>
+<div class="actions"><button id="loadVoice">Load model</button><button id="unloadVoice">Unload</button></div><small id="voiceStatus"></small>
+<label>Typing speed (keys per second)<input id="cps" type="number" min="0" max="30" step="1" inputmode="numeric"></label>
+<div class="actions"><button id="saveTyping">Save</button></div><small id="typingStatus" role="status">The Windows app and the extension's Typing follow this setting. From 0 to 30 keys per second; 0 puts the text in all at once.</small>
+<label class="check"><input type="checkbox" id="casual"> Type casually, as people do in a chat</label><small id="casualStatus" role="status">The extension's Typing now and then starts a sentence lowercase, writes "i", leaves out apostrophes ("dont", "im") and the last period, and leaves out ** and ` marks. Some messages stay as written.</small></div>
+</section>
+</div></div>
+<div id="page-accounts" class="page" data-page="accounts" hidden>
+<div class="pagehead"><h2>Accounts</h2><p>Who can sign in, what they may do, and the computers and extensions they use.</p></div>
+<section id="service" class="card" hidden><h3>Operators</h3><p>An operator gets their own extension build, stamped with their name and sign-in. Create one, then send them the download. Rotate build replaces all their builds: the old ones stop working.</p>
+<div class="opform"><label>Name<input id="operatorName" maxlength="64" autocomplete="off" placeholder="For example, Reception desk"></label>
+<label>Their password<input id="operatorPassword" type="password" maxlength="256" autocomplete="new-password" placeholder="Asked at Start support"></label>
+<button id="createOperator" class="primary">Create &amp; download</button></div><small id="operatorMsg" role="status"></small></section>
+<section id="admin" class="card" hidden><div class="cardhead"><h3>Accounts</h3></div><div class="tablewrap"><table><thead><tr><th>Name</th><th>Permission</th><th>Devices</th><th>Connected</th><th>Start support</th><th>Extensions</th><th><span class="sr">Actions</span></th></tr></thead><tbody id="users"></tbody></table></div><small id="userMsg" role="status"></small></section>
+</div>
+</div>
+<dialog id="passwordDialog" aria-labelledby="passwordTitle"><form id="passwordForm" method="dialog"><h2 id="passwordTitle">Change password</h2>
+<label>Current password<input id="currentPassword" type="password" required maxlength="256" autocomplete="current-password"></label>
+<label>New password<input id="newPassword" type="password" required maxlength="256" autocomplete="new-password"></label>
+<label>New password again<input id="repeatPassword" type="password" required maxlength="256" autocomplete="new-password"></label>
+<p id="passwordMsg" role="status"></p>
+<div class="row"><button type="button" id="passwordCancel">Cancel</button><button class="primary" id="passwordSave">Change password</button></div></form></dialog>
 </main></body></html>
