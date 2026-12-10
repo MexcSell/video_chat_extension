@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Video Chat Assistant",
-  "version": "1.2.0",
+  "version": "3.0.0",
   "description": "Sends the other person's call audio to your assistant server, which turns it into text, and shows a short reply to say. Signs in by itself as the account it was built for (an operator, or a website account that downloaded it).",
   "minimum_chrome_version": "116",
   "permissions": [
