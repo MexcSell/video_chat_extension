@@ -546,16 +546,147 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("token", res)
         await self.build_login(config, status=401, client="desktop")
 
-    async def test_downloading_again_revokes_the_previous_build(self):
+    async def test_downloading_again_keeps_every_build_working(self):
         member = await self.member("Alex", "alex-password")
         old = await self.own_build(member)
         old_session = (await self.build_login(old))["token"]
         new = await self.own_build(member)
         self.assertNotEqual(old["token"], new["token"])
-        await self.build_login(old, status=401)
-        await self.call("GET", "/api/me", old_session, status=401)   # The old build is signed out at once.
-        await self.call("GET", "/api/me", member)                     # The website (password) session is not.
-        await self.call("GET", "/api/me", (await self.build_login(new))["token"])
+        new_session = (await self.build_login(new))["token"]
+        # Both builds sign in, stay signed in, and listen to the account's events at the same time.
+        await self.build_login(old)
+        for key in (old_session, new_session, member):
+            await self.call("GET", "/api/me", key)
+        first, second = await self.socket("/ws/events?client=extension", old_session), \
+            await self.socket("/ws/events?client=extension", new_session)
+        for ws in (first, second):
+            self.assertIn("mode", await ws.receive_json(timeout=5))
+        await self.call("POST", "/api/ask", member, {"text": "Is anyone there?"})
+        for ws in (first, second):   # A question reaches every extension of the account.
+            while (event := await ws.receive_json(timeout=5))["type"] != "question":
+                pass
+            self.assertEqual(event["text"], "Is anyone there?")
+            await ws.close()
+        alex = next(u for u in (await self.call("GET", "/api/admin/users", self.admin))["users"] if u["username"] == "Alex")
+        self.assertEqual(alex["builds"], 2)
+
+    async def test_administrator_revokes_an_accounts_builds(self):
+        member = await self.member("Alex", "alex-password")
+        builds = [await self.own_build(member) for _ in range(2)]
+        sessions = [(await self.build_login(b))["token"] for b in builds]
+        uid = await self.uid("Alex")
+        await self.call("DELETE", f"/api/admin/users/{uid}/builds", member, status=403)
+        await self.call("DELETE", f"/api/admin/users/{uid}/builds", self.admin)
+        for config, key in zip(builds, sessions):
+            await self.build_login(config, status=401)
+            await self.call("GET", "/api/me", key, status=401)
+        await self.call("GET", "/api/me", member)   # The website (password) session stays.
+        self.assertEqual(next(u for u in (await self.call("GET", "/api/admin/users", self.admin))["users"]
+                              if u["id"] == uid)["builds"], 0)
+        await self.build_login(await self.own_build(member))   # A new download works again.
+        await self.call("DELETE", "/api/admin/users/99999/builds", self.admin, status=404)
+
+    async def test_a_build_from_before_several_builds_keeps_working(self):
+        """A database from when an account had one build (users.ext_verifier) keeps that build signing in, and its
+        open session, after the upgrade."""
+        member = await self.member("Alex", "alex-password")
+        store = self.service[APP].store
+        uid = await self.uid("Alex")
+        token = "old-build-token-0123456789abcdef0123"
+        store.write("UPDATE users SET ext_verifier=? WHERE id=?", (password_hash(token), uid))
+        store.write("DROP TABLE builds")
+        # The old server marked a build session with build=1.
+        store.write("INSERT INTO sessions(digest,owner,expires,build) VALUES (?,?,?,1)", (digest("old-session"), uid, time.time() + 999))
+        Store(Path(self.dir.name), "small.en", "", "m").db.close()   # Opening the store again moves the build.
+        self.assertEqual(store.one("SELECT ext_verifier FROM users WHERE id=?", (uid,))[0], "")
+        await self.call("GET", "/api/me", "old-session")
+        config = {"username": "Alex", "token": token}
+        await self.build_login(config)
+        await self.build_login(await self.own_build(member))
+        await self.build_login(config)   # A new download leaves it working.
+        await self.call("DELETE", f"/api/admin/users/{uid}/builds", self.admin)
+        await self.build_login(config, status=401)
+        await self.call("GET", "/api/me", "old-session", status=401)
+
+    async def test_an_operator_with_a_password_keeps_it_across_restarts(self):
+        config = await self.stamped("/api/admin/operators", self.admin, {"name": "Desk", "password": "desk-pw"})
+        store = self.service[APP].store
+        uid = store.one("SELECT id FROM users WHERE username=?", (config["username"],))["id"]
+        self.trust(uid, self.device_of(config["username"]))
+        for _ in range(2):
+            Store(Path(self.dir.name), "small.en", "", "m").db.close()
+        session = (await self.build_login(config))["token"]
+        await (await self.capture("/ws/text", session, "desk-pw")).close()
+
+    # ---- Permissions: user or administrator ----
+
+    async def test_administrator_changes_an_accounts_permission(self):
+        member = await self.member("Alex", "alex-password")
+        uid = await self.uid("Alex")
+        await self.call("GET", "/api/admin/users", member, status=403)
+        await self.call("PUT", f"/api/admin/users/{uid}", member, {"admin": True}, status=403)
+        await self.call("PUT", f"/api/admin/users/{uid}", self.admin, {"admin": "yes"}, status=400)
+        await self.call("PUT", f"/api/admin/users/{uid}", self.admin, {"admin": True})
+        await self.call("GET", "/api/me", member, status=401)   # Signed out, so the new permission applies everywhere.
+        promoted = (await self.call("POST", "/api/login", data={"username": "Alex", "password": "alex-password", "client": "extension"}))["token"]
+        self.assertTrue((await self.call("GET", "/api/me", promoted))["admin"])
+        rows = (await self.call("GET", "/api/admin/users", promoted))["users"]
+        self.assertTrue(next(u for u in rows if u["id"] == uid)["admin"])
+        # The new administrator can change others too, but never their own permission.
+        await self.call("PUT", f"/api/admin/users/{uid}", promoted, {"admin": False}, status=409)
+        admin_id = await self.uid("admin")
+        await self.call("PUT", f"/api/admin/users/{admin_id}", promoted, {"admin": False})
+        await self.call("GET", "/api/me", self.admin, status=401)
+        await self.call("PUT", f"/api/admin/users/{admin_id}", promoted, {"admin": True})
+        again = (await self.call("POST", "/api/login", data={"username": "admin", "password": "test-admin", "client": "extension"}))["token"]
+        await self.call("PUT", f"/api/admin/users/{uid}", again, {"admin": False})
+        demoted = (await self.call("POST", "/api/login", data={"username": "Alex", "password": "alex-password", "client": "extension"}))["token"]
+        self.assertFalse((await self.call("GET", "/api/me", demoted))["admin"])
+        await self.call("GET", "/api/admin/users", demoted, status=403)
+
+    async def test_a_demoted_administrator_loses_the_account_they_were_viewing(self):
+        await self.member("Alex", "alex-password")
+        await self.member("Sam", "sam-password")
+        alex, sam = await self.uid("Alex"), await self.uid("Sam")
+        await self.call("PUT", f"/api/admin/users/{alex}", self.admin, {"admin": True})
+        promoted = (await self.call("POST", "/api/login", data={"username": "Alex", "password": "alex-password", "client": "extension"}))["token"]
+        stream = await self.socket(f"/ws/events?as={sam}", promoted)
+        self.assertIn("mode", await stream.receive_json(timeout=5))
+        await self.call("PUT", f"/api/admin/users/{alex}", self.admin, {"admin": False})
+        msg = await stream.receive(timeout=5)
+        self.assertEqual(msg.type, aiohttp.WSMsgType.CLOSE)
+
+    async def test_permission_applies_only_to_approved_people(self):
+        await self.call("POST", "/api/signup", status=201, data={"username": "Waiting", "password": "waiting-pw"})
+        await self.call("PUT", f"/api/admin/users/{await self.uid('Waiting')}", self.admin, {"admin": True}, status=409)
+        op = self.service[APP].store.add_operator("Anna")
+        await self.call("PUT", f"/api/admin/users/{op['id']}", self.admin, {"admin": True}, status=409)
+        await self.call("PUT", "/api/admin/users/99999", self.admin, {"admin": True}, status=404)
+        self.assertEqual(self.service[APP].store.one("SELECT COUNT(*) FROM users WHERE admin=1")[0], 1)
+
+    # ---- Each account changes its own password ----
+
+    async def test_an_account_changes_its_own_password(self):
+        member = await self.member("Alex", "alex-password")
+        other = (await self.call("POST", "/api/login", data={"username": "Alex", "password": "alex-password", "client": "extension"}))["token"]
+        build = (await self.build_login(await self.own_build(member)))["token"]
+        await self.call("PUT", "/api/me/password", member, {"current": "wrong", "password": "next-pw"}, status=400)
+        await self.call("PUT", "/api/me/password", member, {"current": "alex-password", "password": ""}, status=400)
+        await self.call("PUT", "/api/me/password", member, {"current": "alex-password", "password": "next-pw"})
+        await self.call("GET", "/api/me", member)            # This session stays signed in,
+        await self.call("GET", "/api/me", build)             # and so does the extension build,
+        await self.call("GET", "/api/me", other, status=401)  # but other password sign-ins end.
+        await self.call("POST", "/api/login", status=401, data={"username": "Alex", "password": "alex-password"})
+        await self.call("POST", "/api/login", data={"username": "Alex", "password": "next-pw"})
+
+    async def test_own_password_change_is_guarded(self):
+        member = await self.member("Alex", "alex-password")
+        uid = await self.uid("Alex")
+        # An administrator viewing an account cannot change that account's password this way.
+        await self.call("PUT", f"/api/me/password?as={uid}", self.admin, {"current": "test-admin", "password": "x-pw"}, status=403)
+        for _ in range(5):
+            await self.call("PUT", "/api/me/password", member, {"current": "wrong", "password": "next-pw"}, status=400)
+        await self.call("PUT", "/api/me/password", member, {"current": "alex-password", "password": "next-pw"}, status=429)
 
     async def test_password_reset_keeps_the_build_working(self):
         member = await self.member("Alex", "alex-password")
@@ -592,9 +723,9 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
         await self.call("PUT", f"/api/admin/sign-ins/{(await self.asks(uid))[0]['id']}", self.admin, {"allow": True})
         session = (await self.call("POST", "/api/login/wait", data={"ticket": waiting["ticket"]}))["token"]
         await self.call("GET", "/api/me", session)
-        # Downloading a new build ends a session the old build got through approval; the website stays.
+        # Downloading another build leaves this one signed in.
         await self.own_build(member)
-        await self.call("GET", "/api/me", session, status=401)
+        await self.call("GET", "/api/me", session)
         await self.call("GET", "/api/me", member)
 
     async def test_generic_extension_download_is_gone(self):
@@ -1162,6 +1293,7 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
         token = "old-operator-token-0123456789abcdef"
         store.write("INSERT INTO users(username,verifier,label,operator,status,speech,llm) VALUES (?,?,?,?,?,?,?)",
                     ("op_0123456789abcdef", password_hash(token), "Old", 1, "approved", "s", "m"))
+        store.write("DELETE FROM settings WHERE key='builds_v1'")    # A database from before several builds.
         Store(Path(self.dir.name), "small.en", "", "m").db.close()   # Opening the store again runs the move.
         uid = store.one("SELECT id FROM users WHERE username='op_0123456789abcdef'")["id"]
         self.trust(uid, self.device_of("op_0123456789abcdef"))

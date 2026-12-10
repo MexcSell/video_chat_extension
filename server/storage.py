@@ -8,6 +8,11 @@ import time
 import learning
 
 
+def build_digest(token):
+    """How a build's token is kept: a long random token needs no salt, so a sign-in finds its build at once."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def device_digest(device_id):
     return hashlib.sha256(device_id.encode()).hexdigest()
 
@@ -95,12 +100,32 @@ class Store:
                              ("support_approval", "INTEGER NOT NULL DEFAULT 0")):
             if column not in have:
                 self.db.execute(f"ALTER TABLE users ADD COLUMN {column} {kind}")
-        # build: the session was started by an account's own extension build, so a new build can end it alone.
-        # Operators made before they had passwords kept their build token as the password: move it to ext_verifier.
-        self.db.execute("UPDATE users SET ext_verifier=verifier, verifier='' WHERE operator=1 AND ext_verifier='' AND verifier<>''")
+        # The extension builds of each account. Every build an account downloads, and every build the administrator
+        # makes for an operator, has its own token, and they all work at once. digest: the token's SHA-256 (see
+        # build_digest). verifier: the salted hash of a build from before this table, whose token has no digest.
+        self.db.execute("""CREATE TABLE IF NOT EXISTS builds (
+            id INTEGER PRIMARY KEY, owner INTEGER NOT NULL REFERENCES users(id), digest TEXT UNIQUE,
+            verifier TEXT NOT NULL DEFAULT '', created REAL NOT NULL)""")
+        self.db.execute("CREATE INDEX IF NOT EXISTS builds_owner ON builds(owner)")
+        # build: the extension build (builds.id) a session was started by, 0 for a password sign-in. Revoking the
+        # build ends it.
         session_columns = {row["name"] for row in self.db.execute("PRAGMA table_info(sessions)")}
         if "build" not in session_columns:
             self.db.execute("ALTER TABLE sessions ADD COLUMN build INTEGER NOT NULL DEFAULT 0")
+        # An account had one build (users.ext_verifier) before it could have several. It becomes the account's first
+        # build, and the sessions it had (marked build=1 then) belong to it. Operators made before they had passwords
+        # kept their build token as the password: it is their build too. That happens once, before the builds table:
+        # later, an operator with a password and no builds (all revoked) keeps the password as a password.
+        with self.db:
+            if not self.db.execute("SELECT 1 FROM settings WHERE key='builds_v1'").fetchone():
+                self.db.execute("UPDATE users SET ext_verifier=verifier, verifier='' "
+                                "WHERE operator=1 AND ext_verifier='' AND verifier<>''")
+                self.db.execute("INSERT INTO settings VALUES ('builds_v1','1')")
+            for row in self.db.execute("SELECT id,ext_verifier FROM users WHERE ext_verifier<>''").fetchall():
+                build = self.db.execute("INSERT INTO builds(owner,verifier,created) VALUES (?,?,?)",
+                                        (row["id"], row["ext_verifier"], time.time())).lastrowid
+                self.db.execute("UPDATE sessions SET build=? WHERE owner=? AND build=1", (build, row["id"]))
+                self.db.execute("UPDATE users SET ext_verifier='' WHERE id=?", (row["id"],))
         # device: the approved device (devices.id) a session was started from; NULL for the administrator and for
         # sessions older than the device list.
         if "device" not in session_columns:
@@ -176,22 +201,43 @@ class Store:
         {"id", "username", "token"}; the plaintext token is shown once and only its salted hash is kept. Raises ValueError if an operator already has this name (case-insensitive)."""
         if self.one("SELECT 1 FROM users WHERE operator=1 AND lower(label)=lower(?)", (display_name,)):
             raise ValueError("An operator with this name already exists")
-        username, token = "op_" + secrets.token_hex(8), secrets.token_urlsafe(32)
+        username = "op_" + secrets.token_hex(8)
         # speech and llm are required columns nobody reads any more; copy the administrator's, as signup's defaults do.
-        # The build token signs in the operator's extension (ext_verifier); the password, which the administrator
+        # The build token signs in the operator's extension (see builds); the password, which the administrator
         # sets, is what the operator types at Start support ('' until set).
-        row = self.write("INSERT INTO users(username,verifier,ext_verifier,label,operator,status,admin,speech,llm) "
-                         "SELECT ?,?,?,?,1,'approved',0,speech,llm FROM users WHERE admin=1 ORDER BY id LIMIT 1",
-                         (username, password_hash(password) if password else "", password_hash(token), display_name))
-        return {"id": row.lastrowid, "username": username, "token": token}
+        row = self.write("INSERT INTO users(username,verifier,label,operator,status,admin,speech,llm) "
+                         "SELECT ?,?,?,1,'approved',0,speech,llm FROM users WHERE admin=1 ORDER BY id LIMIT 1",
+                         (username, password_hash(password) if password else "", display_name))
+        return {"id": row.lastrowid, "username": username, "token": self.add_build(row.lastrowid)}
 
     def rotate_operator(self, uid):
-        """Replace an operator's token and return the new plaintext once. The old token stops working at the next
-        sign-in; ending sessions already signed in is the caller's job (see App.sign_out)."""
-        token = secrets.token_urlsafe(32)
-        if not self.write("UPDATE users SET ext_verifier=? WHERE id=? AND operator=1", (password_hash(token), uid)).rowcount:
+        """Replace every build of an operator with one new build, and return its token once. The old tokens stop
+        working at once; ending sessions already signed in is the caller's job (see App.sign_out)."""
+        if not self.one("SELECT 1 FROM users WHERE id=? AND operator=1", (uid,)):
             raise KeyError(uid)
+        self.revoke_builds(uid)
+        return self.add_build(uid)
+
+    def add_build(self, uid):
+        """A new extension build for an account: returns its token once. Only the token's digest is kept. The
+        account's other builds go on working."""
+        token = secrets.token_urlsafe(32)
+        self.write("INSERT INTO builds(owner,digest,created) VALUES (?,?,?)", (uid, build_digest(token), time.time()))
         return token
+
+    def build_for(self, uid, token):
+        """The id of the account's build this token belongs to, or None. Builds from before the builds table are
+        not found here: they have only a salted hash (see old_builds)."""
+        row = self.one("SELECT id FROM builds WHERE owner=? AND digest=?", (uid, build_digest(token)))
+        return row["id"] if row else None
+
+    def old_builds(self, uid):
+        """The account's build from before the builds table, kept as a salted hash: [{id, verifier}], at most one."""
+        return self.rows("SELECT id,verifier FROM builds WHERE owner=? AND digest IS NULL AND verifier<>''", (uid,))
+
+    def revoke_builds(self, uid):
+        """Every extension build of the account stops working. Ending their sessions is the caller's job."""
+        self.write("DELETE FROM builds WHERE owner=?", (uid,))
 
     def device_row(self, owner, device_id):
         """The approved device with this ID for the account, or None."""
@@ -214,13 +260,11 @@ class Store:
         return bool(self.write("DELETE FROM devices WHERE owner=? AND id=?", (owner, device)).rowcount)
 
     def issue_build(self, uid):
-        """A new token for the extension build an account downloads for itself. Returns the plaintext once; only
-        its salted hash is kept. The previous build's token stops working at once; ending the sessions it already
-        has is the caller's job."""
-        token = secrets.token_urlsafe(32)
-        if not self.write("UPDATE users SET ext_verifier=? WHERE id=? AND operator=0", (password_hash(token), uid)).rowcount:
+        """A new token for an extension build an account downloads for itself, returned once. Builds it downloaded
+        before go on working, so the account can use its extension in several browsers at once."""
+        if not self.one("SELECT 1 FROM users WHERE id=? AND operator=0", (uid,)):
             raise KeyError(uid)
-        return token
+        return self.add_build(uid)
 
     def case(self, owner, case_id):
         return self.one("SELECT * FROM cases WHERE owner=? AND id=?", (owner, case_id))

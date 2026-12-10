@@ -632,10 +632,12 @@ class Assistant:
                 del self.sign_ins[key]
 
     async def sign_out(self, uid, reason=b"Signed out"):
-        """End every session of an account, and close its connections."""
+        """End every session of an account, and close its connections. That includes an administrator's "View as"
+        streams, which are filed under the account viewed but opened with the administrator's own session."""
+        keys = {row["digest"] for row in self.store.rows("SELECT digest FROM sessions WHERE owner=?", (uid,))}
         self.store.write("DELETE FROM sessions WHERE owner=?", (uid,))
-        await asyncio.gather(*(ws.close(code=1008, message=reason) for ws, (owner, _, _) in
-                               list(self.sockets.items()) if owner == uid))
+        await asyncio.gather(*(ws.close(code=1008, message=reason) for ws, (owner, key, _) in
+                               list(self.sockets.items()) if owner == uid or key in keys))
 
     async def expire(self):
         while True:
@@ -715,8 +717,8 @@ async def login(request):
     # The token in an extension build (an operator's, or one an account downloaded for itself) signs in that
     # extension, and only it. It is checked first: a long random token is not a password guess, so it neither
     # counts against the password limit nor is held back by it.
-    build = client == "extension" and await matches(user["ext_verifier"], password)
-    if not build:
+    build = await build_match(store, user["id"], password) if client == "extension" else None
+    if build is None:
         right = await guarded_match(request.app[APP], user, password) if user["verifier"] else False
         if not right:
             fail(429 if right is None else 401, TOO_MANY if right is None else "Incorrect username or password")
@@ -748,6 +750,16 @@ async def login(request):
                               "message": "Waiting for the administrator to allow this sign-in…"}, status=202)
 
 
+async def build_match(store, uid, token):
+    """The account's extension build (builds.id) this token signs in, or None."""
+    build = store.build_for(uid, token)
+    if build is None:
+        for row in store.old_builds(uid):
+            if await matches(row["verifier"], token):
+                return row["id"]
+    return build
+
+
 async def guarded_match(app, user, password):
     """Check an account's password against the shared limit. Returns None while the account is locked out.
     An attempt counts from before its hash is checked, so guesses sent at once cannot slip past the limit; a
@@ -770,13 +782,13 @@ async def matches(verifier, password):
         password_hash, password, verifier.split(".")[0]))
 
 
-def session(request, user, client, build=False, device=None):
-    """Start a session: a token for the extension and the Windows app, a cookie for the website. build marks a
-    session started by the account's own extension build, which a newer build ends; device is the approved
+def session(request, user, client, build=None, device=None):
+    """Start a session: a token for the extension and the Windows app, a cookie for the website. build is the
+    extension build (builds.id) that signed in, whose revocation ends the session; device is the approved
     device it comes from, whose removal ends it."""
     token = secrets.token_urlsafe(32)
     request.app[APP].store.write("INSERT INTO sessions(digest,owner,expires,build,device) VALUES (?,?,?,?,?)",
-                                 (digest(token), user["id"], time.time() + SESSION_LIFE, int(build), device))
+                                 (digest(token), user["id"], time.time() + SESSION_LIFE, build or 0, device))
     result = {"user": public_user(user)}
     if client in ("extension", "desktop"):  # The Windows app signs in as "desktop".
         return web.json_response(dict(result, token=token))
@@ -800,7 +812,9 @@ async def login_wait(request):
     user = app.store.one("SELECT * FROM users WHERE id=? AND status='approved'", (ask["owner"],))
     if ask["state"] != "allowed" or not user or legacy_device(user):
         fail(403, "The administrator did not allow this sign-in")
-    return session(request, user, ask["client"], ask.get("build", False), ask.get("device_id"))
+    if ask.get("build") and not app.store.one("SELECT 1 FROM builds WHERE id=?", (ask["build"],)):
+        fail(401, "This build is no longer valid")   # Revoked while it waited.
+    return session(request, user, ask["client"], ask.get("build"), ask.get("device_id"))
 
 
 async def answer_sentences(request):
@@ -860,6 +874,7 @@ async def users(request):
         row["support_asks"] = [{"id": a["id"], "since": a["since"]} for a in sorted(app.support_asks.values(), key=lambda a: a["since"])
                                if a["owner"] == row["id"] and not a["answer"].done()]
         row["devices"] = app.store.devices(row["id"])
+        row["builds"] = app.store.one("SELECT COUNT(*) FROM builds WHERE owner=?", (row["id"],))[0]
         row["sign_ins"] = [{key: a[key] for key in ("id", "client", "info", "since")} for a in
                            sorted(app.sign_ins.values(), key=lambda a: a["since"]) if a["owner"] == row["id"] and a["state"] == "waiting"]
         clients = {kind for uid, _, kind in app.sockets.values() if uid == row["id"]}
@@ -885,6 +900,8 @@ async def approve(request):
         return await set_support_approval(request, data["support_approval"])
     if "label" in data:
         return await rename_device(request, data["label"])
+    if "admin" in data:
+        return await set_permission(request, data["admin"])
     if status not in ("approved", "declined", "pending"):
         fail(400, "Choose approve, decline, or cancel")
     try:
@@ -937,7 +954,7 @@ async def delete_device(request):
     await app.sign_out(uid, b"Removed by the administrator")
     # cases and knowledge reference the user without a cascade (their turns and prompts cascade).
     with app.store.db:
-        for table in ("sessions", "cases", "knowledge", "devices"):
+        for table in ("sessions", "cases", "knowledge", "devices", "builds"):
             app.store.db.execute(f"DELETE FROM {table} WHERE owner=?", (uid,))
         app.store.db.execute("DELETE FROM users WHERE id=? AND admin=0", (uid,))
     app.recordings.pop(uid, None)
@@ -1011,6 +1028,62 @@ async def reset_password(request, password):
     verifier = await asyncio.to_thread(password_hash, password)
     app.store.write("UPDATE users SET verifier=? WHERE id=?", (verifier, user["id"]))
     await app.sign_out(user["id"], b"Password changed")
+    return web.json_response({"ok": True})
+
+
+async def set_permission(request, admin):
+    """The administrator makes an approved person's account a user or an administrator. Nobody changes their own
+    permission, so there is always an administrator. Operators keep theirs: their extension build is the account.
+    The account is signed out, so the new permission applies everywhere at its next sign-in."""
+    app = request.app[APP]
+    if not isinstance(admin, bool):
+        fail(400, "Choose user or administrator")
+    user = admin_target(request)
+    if user["id"] == request[USER]["id"]:
+        fail(409, "You cannot change your own permission")
+    if user["operator"]:
+        fail(409, "An operator's permission cannot be changed")
+    if user["status"] != "approved" or legacy_device(user):
+        fail(409, "Approve the account before changing its permission")
+    if bool(user["admin"]) != admin:
+        app.store.write("UPDATE users SET admin=? WHERE id=?", (int(admin), user["id"]))
+        await app.sign_out(user["id"], b"Permission changed")
+    return web.json_response({"ok": True, "admin": admin})
+
+
+async def revoke_builds(request):
+    """The administrator stops every extension build of an account, for a lost or shared build. Their sessions end
+    at once; the website and the Windows app stay signed in. The account can download a new build."""
+    app, user = request.app[APP], admin_target(request)
+    app.store.revoke_builds(user["id"])
+    ended = {row["digest"] for row in app.store.rows("SELECT digest FROM sessions WHERE owner=? AND build<>0", (user["id"],))}
+    app.store.write("DELETE FROM sessions WHERE owner=? AND build<>0", (user["id"],))
+    app.sign_ins = {k: a for k, a in app.sign_ins.items() if not (a["owner"] == user["id"] and a.get("build"))}
+    await app.close_sessions(ended)
+    return web.json_response({"ok": True})
+
+
+async def change_password(request):
+    """An account changes its own password, with the current one. This sign-in and the extension builds stay
+    signed in; other sign-ins that used the old password end."""
+    if "as" in request.query:   # "View as" never changes the viewed account's password.
+        fail(403, "Each account changes its own password")
+    app, user, data = request.app[APP], request[USER], await body(request)
+    current, password = data.get("current"), data.get("password")
+    if not isinstance(current, str) or not isinstance(password, str) or not 1 <= len(password) <= 256:
+        fail(400, "Enter a new password of up to 256 characters")
+    right = await guarded_match(app, user, current) if user["verifier"] else False
+    if right is None:
+        fail(429, TOO_MANY)
+    if not right:
+        fail(400, "The current password is not right")
+    verifier = await asyncio.to_thread(password_hash, password)
+    app.store.write("UPDATE users SET verifier=? WHERE id=?", (verifier, user["id"]))
+    ended = {row["digest"] for row in app.store.rows("SELECT digest FROM sessions WHERE owner=? AND build=0 AND digest<>?",
+                                                     (user["id"], request[SESSION]))}
+    for key in ended:
+        app.store.write("DELETE FROM sessions WHERE digest=?", (key,))
+    await app.close_sessions(ended)
     return web.json_response({"ok": True})
 
 
@@ -2038,20 +2111,17 @@ async def rotate_operator(request):
 
 async def own_extension(request):
     """A signed-in website account downloads an extension build made for itself: it signs in as that account
-    with no password. Downloading again replaces it: the previous build stops working and is signed out."""
+    with no password. Every download is a new build, and the builds downloaded before go on working, so the
+    account can use its extension in several browsers at once. The administrator can revoke them all."""
     origin = request.headers.get("Origin")
     if origin and origin != site(request):
         fail(403, "Download your extension from the website")
-    if "as" in request.query:   # "View as" never makes a build for, or revokes the build of, the account viewed.
+    if "as" in request.query:   # "View as" never makes a build for the account viewed.
         fail(403, "Each account downloads its own extension")
     app, user = request.app[APP], request[USER]
     if user["operator"]:
         fail(403, "Your administrator provides your build")
     token = app.store.issue_build(user["id"])
-    old = {row["digest"] for row in app.store.rows("SELECT digest FROM sessions WHERE owner=? AND build=1", (user["id"],))}
-    app.store.write("DELETE FROM sessions WHERE owner=? AND build=1", (user["id"],))
-    app.sign_ins = {k: a for k, a in app.sign_ins.items() if not (a["owner"] == user["id"] and a.get("build"))}
-    await app.close_sessions(old)
     return await stamped_build(request, user["username"], user["username"], token)
 
 
@@ -2115,9 +2185,11 @@ def make_app(directory=None):
         web.put("/api/admin/sign-ins/{id}", sign_in_answer),
         web.put("/api/admin/support-asks/{id}", support_answer),
         web.get("/api/me", account),
+        web.put("/api/me/password", change_password),
         web.get("/api/admin/users", users), web.put("/api/admin/users/{id}", approve), web.delete("/api/admin/users/{id}", delete_device),
         web.post("/api/admin/operators", create_operator),
         web.delete("/api/admin/users/{id}/devices/{device}", delete_account_device),
+        web.delete("/api/admin/users/{id}/builds", revoke_builds),
         web.post("/api/me/extension", own_extension),
         web.post("/api/admin/operators/{id}/rotate", rotate_operator),
         web.get("/api/admin/users/{id}/cases", admin_user_cases),
