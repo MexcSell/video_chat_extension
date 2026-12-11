@@ -69,7 +69,10 @@ label.check{display:flex;align-items:center;gap:8px;margin-top:12px;font-weight:
 .ask kbd{font:inherit;font-size:11px;font-weight:600;border:1px solid #bfccc2;border-radius:4px;padding:0 4px;margin-left:4px;color:var(--muted)}
 .ask .typ.on{background:var(--danger-wash);border-color:#d9a197;color:#8a2c20}
 .viewbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--amber-wash);border:1px solid var(--amber-line);border-radius:10px;padding:10px 14px;margin:0 0 14px;font-size:13px}.viewbar strong{font-weight:700}.viewbar button{margin-left:auto}
-body.viewing #qa{border-color:var(--amber-line);box-shadow:0 0 0 1px var(--amber-line)}
+/* View: another account's Questions & answers in a dialog */
+dialog.viewdialog{width:min(1180px,calc(100vw - 32px));max-height:calc(100vh - 32px);padding:16px;background:var(--paper)}
+.viewdialog .viewbar h2{font-size:16px;font-weight:650;letter-spacing:-.02em}.viewdialog .viewbar span{color:#6b4a06}
+.viewdialog #qa{border-color:var(--amber-line)}.viewdialog #panel{height:clamp(260px,calc(100vh - 360px),640px)}
 
 /* Learning */
 .lessons{list-style:none;margin:0 0 12px;padding:0;border:1px solid var(--line);border-radius:8px;max-height:340px;overflow-y:auto}

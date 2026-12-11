@@ -633,30 +633,34 @@ function connect() {
 
 const stamp = new Intl.DateTimeFormat(undefined, {dateStyle: "short", timeStyle: "short"});
 
-// "View as": the administrator works inside another account. The Questions & answers card, and the live
-// event stream, switch to that account (api() and connect() add ?as=<id>), so every button there — New,
-// Delete, Ask, Typing — acts on it. Return goes back.
+// "View as": the administrator works inside another account. Its Questions & answers open in a dialog over the
+// page: the Home card itself moves into the dialog, and the live event stream switches to that account (api() and
+// connect() add ?as=<id>), so every button there — New, Delete, Ask, Typing — acts on it. Closing the dialog puts
+// the card back on Home, on the administrator's own account.
 function reconnectEvents() {
   if (ws) { try { ws.onclose = null; ws.close(); } catch {} }
   connect();
 }
+const qaHome = {parent: $("qa").parentNode, next: $("qa").nextSibling};
 function enterView(user) {
   actAs = user.id;
-  if (location.hash !== "#home") location.hash = "home";   // Their Questions & answers are on Home.
   selected = latest = null; pinned = false; eventsDuringLoad = null;
   $("viewWho").textContent = user.label || user.username;
-  $("viewBanner").hidden = false;
+  $("viewSlot").append($("qa"));
   document.body.classList.add("viewing");
+  $("viewDialog").showModal();
   reconnectEvents();   // the reconnected stream's first state event reloads the card for this account
 }
 function exitView() {
   if (actAs == null) return;
   actAs = null;
   selected = latest = null; pinned = false; eventsDuringLoad = null;
-  $("viewBanner").hidden = true;
+  qaHome.parent.insertBefore($("qa"), qaHome.next);
   document.body.classList.remove("viewing");
+  if ($("viewDialog").open) $("viewDialog").close();
   reconnectEvents();
 }
+$("viewDialog").addEventListener("close", exitView);   // Esc closes it too.
 $("viewExit").onclick = exitView;
 
 // A status icon: green when connected, red when not. The words are in its label and tooltip, so colour is not
@@ -876,10 +880,10 @@ async function refreshUsers(force) {
       };
       controls.append(button);
     }
-    // Work inside this account: its Questions & answers open in the card below.
+    // Work inside this account: its Questions & answers open in a dialog.
     const view = document.createElement("button");
     view.textContent = "View";
-    view.title = "Open " + name + "'s questions & answers below, and act as them";
+    view.title = "Open " + name + "'s questions & answers in a dialog, and act as them";
     view.onclick = () => enterView(user);
     controls.append(view);
     // Reset an account's password (for an operator, the one asked at Start support). Not your own: Change password
