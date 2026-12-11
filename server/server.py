@@ -1497,6 +1497,60 @@ async def ask(request):
     return web.json_response({"ok": True, "case_id": case["id"]})
 
 
+# A line that reads as program code rather than speech: code punctuation at its end or start, a comment, an
+# assignment, comparison or arrow, a call, a tag, or a statement keyword followed by code punctuation.
+CODE_LINE = re.compile("|".join([
+    r"[;{}\[(,]\s*$", r"^\s*[}\])]", r"^\s*(?://|/\*|\*/|#include|#!|@\w)", r"=>|==|!=|&&|\|\||:=|->",
+    r"^\s*(?:def|class|import|from\s+\S+\s+import|return|function|const|let|var|public|private|protected|static"
+    r"|package|using|namespace|fn|func|struct|enum|interface|async|await|try|catch|except|finally|elif|else"
+    r"|switch|case|throw|raise|yield|lambda|SELECT|INSERT|UPDATE|DELETE|CREATE)\b.*[(){}\[\]=:;<>]",
+    r"^\s*(?:if|for|while)\s*\(", r"^\s*(?:if|for|while|else|try|def|class)\b.*:\s*$",
+    r"^\s*[A-Za-z_][\w.\[\]]*\s*[-+*/%]?=\s*\S", r"\w\(.*\)\s*;?\s*$",
+    r"^\s*(?:import\s+[\w.]+(?:\s+as\s+\w+)?|from\s+[\w.]+\s+import\s+[\w., *]+)\s*;?\s*$", r"^\s*</?[a-zA-Z][\w-]*(?:\s[^>]*)?/?>",
+]))
+
+
+def looks_like_code(text):
+    """True when the lines of `text` read as program code. One line counts only when it reads as code itself;
+    of several, most must, and an indented line counts half."""
+    lines = [line for line in text.splitlines() if line.strip()]
+    if not lines:
+        return False
+    if len(lines) == 1:
+        return bool(CODE_LINE.search(lines[0]))
+    coded = sum(1 for line in lines if CODE_LINE.search(line))
+    indented = sum(1 for line in lines if not CODE_LINE.search(line) and re.match(r"(?: {2,}|\t)\S", line))
+    return coded + indented / 2 >= 0.6 * len(lines)
+
+
+def inserted_answer(text):
+    """The answer Insert stores: the text as typed, and code as a fenced block, so every window shows it as code."""
+    text = text.strip("\n").rstrip()
+    if "```" in text or not looks_like_code(text):
+        return text.strip()
+    return "```\n" + text + "\n```"
+
+
+async def insert(request):
+    """Insert: the question box's text becomes the answer of the case's latest question, in place of the model's.
+    An answer still being written is stopped first."""
+    app, uid = request.app[APP], request[USER]["id"]
+    data = await body(request)
+    text = data.get("text")
+    if not isinstance(text, str) or not 0 < len(text.strip()) <= 20000:
+        fail(400, "Type an answer of up to 20,000 characters first")
+    case = owned_case(request, data["case_id"]) if data.get("case_id") is not None else app.store.latest(uid)
+    turn = case and app.store.one("SELECT id FROM turns WHERE case_id=? ORDER BY id DESC LIMIT 1", (case["id"],))
+    if not turn:
+        fail(409, "There is no question to answer yet. Ask one first, then Insert puts its answer in.")
+    if running := app.answers.pop(turn["id"], None):
+        running[1].cancel()
+        await asyncio.wait([running[1]])   # Its last write and event come before the inserted answer.
+    app.store.write("UPDATE turns SET answer=?,done=1,error='' WHERE id=?", (inserted_answer(text), turn["id"]))
+    await app.emit(uid, app.state(app.store.case(uid, case["id"])))
+    return web.json_response({"ok": True, "case_id": case["id"], "id": turn["id"]})
+
+
 async def new_case(request):
     """Start a new conversation. An empty latest case is reused, so pressing New twice makes one case."""
     app, uid = request.app[APP], request[USER]["id"]
@@ -2213,7 +2267,7 @@ def make_app(directory=None):
         web.get("/api/models/codex/login", codex_login), web.post("/api/models/codex/login", codex_login),
         web.post("/api/models/codex/check", check_codex),
         web.get("/api/cases", cases), web.post("/api/cases", new_case), web.get("/api/cases/{id}", case_detail), web.delete("/api/cases/{id}", case_detail),
-        web.post("/api/ask", ask), web.post("/api/generate", generate), web.post("/api/clear", clear),
+        web.post("/api/ask", ask), web.post("/api/insert", insert), web.post("/api/generate", generate), web.post("/api/clear", clear),
         web.post("/api/type", type_text), web.post("/api/type/done", typed), web.post("/api/window", open_window),
         web.get("/api/health", health),
         web.get("/api/knowledge", knowledge), web.post("/api/knowledge", knowledge), web.delete("/api/knowledge/{id}", forget),

@@ -36,7 +36,34 @@ try {
   await send({type: "state", items: [old, {id: 2, question:"Retry?", answer: chunks.join(""), done:true}]});
   assert.equal(await answer.locator("ol > li").count(), 2);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
-  console.log("Passed desktop/mobile, streaming, restored answers, history and literal HTML checks.");
+
+  // An inserted answer of program code: a fenced block, shown line for line as code, with no list or markup.
+  const code = "def add(a, b):\n    # *not* emphasis, - not a list\n\n    return a + b";
+  await send({type: "state", items: [old, {id: 2, question: "Add?", answer: "Here:\n```python\n" + code + "\n```\nDone.", done: true}]});
+  assert.equal(await answer.locator("pre.answer-code code").innerText(), code);
+  assert.equal(await answer.locator("pre.answer-code").getAttribute("data-language"), "python");
+  assert.equal(await answer.locator("pre em, pre li").count(), 0);
+  assert.equal(await answer.locator("p").count(), 2);
+  assert.equal(await answer.locator("pre.answer-code").evaluate(e => getComputedStyle(e).whiteSpace), "pre");
+  await send({type: "state", items: [{id: 3, question: "Open?", answer: "```\nx = 1\n<b>y</b>", done: true}]});   // Never closed.
+  assert.equal(await answer.locator("pre.answer-code code").innerText(), "x = 1\n<b>y</b>");
+  assert.equal(await answer.locator("b").count(), 0);
+
+  // Hide conversation: the list goes, in a wide panel and behind History in a narrow one, and comes back.
+  await page.setViewportSize({width: 1200, height: 720});
+  assert.equal(await page.locator(".scroll").isVisible(), true);
+  await page.evaluate(() => window.panel.setHistoryHidden(true));
+  assert.equal(await page.locator(".scroll").isVisible(), false);
+  const wide = await page.locator(".m2").evaluate(e => e.getBoundingClientRect().width);
+  assert.ok(wide > 1150, "the answer takes the whole width: " + wide);
+  await page.setViewportSize({width: 390, height: 700});
+  assert.equal(await page.locator(".history-toggle").isVisible(), false);
+  assert.equal(await page.locator(".m2").isVisible(), true);
+  await page.evaluate(() => window.panel.setHistoryHidden(false));
+  assert.equal(await page.locator(".history-toggle").isVisible(), true);
+  await page.setViewportSize({width: 1200, height: 720});
+  assert.equal(await page.locator(".scroll").isVisible(), true);
+  console.log("Passed desktop/mobile, streaming, restored answers, history, literal HTML, code block and hidden conversation checks.");
 } finally {
   await browser.close();
 }

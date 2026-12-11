@@ -14,7 +14,7 @@ function message(id, text = "", error = false) {
 // While an administrator is viewing another account, its id. User-scoped calls (cases, ask,
 // typing, generate) carry ?as=<id> so the server runs them as that account; admin and self calls do not.
 let actAs = null;
-const userScoped = path => /^\/api\/(cases|ask|type|generate|clear|sentences|mode)(\/|\?|$)/.test(path);
+const userScoped = path => /^\/api\/(cases|ask|insert|type|generate|clear|sentences|mode)(\/|\?|$)/.test(path);
 async function api(path, method = "GET", data) {
   if (actAs && userScoped(path)) path += (path.includes("?") ? "&" : "?") + "as=" + actAs;
   const response = await fetch(path, {method, headers: data ? {"Content-Type": "application/json"} : {},
@@ -507,11 +507,52 @@ $("learnForm").onsubmit = async e => {
   } catch (err) { message("learnMsg", err.message, true); }
   finally { $("learn").disabled = false; }
 };
+// The question box holds several lines (pasted code keeps its lines) and grows with them. Enter asks;
+// Shift+Enter is a new line.
+function growAsk() {
+  const box = $("ask");
+  box.style.height = "auto";
+  box.style.height = box.scrollHeight + 2 + "px";
+  box.style.overflowY = box.scrollHeight + 2 > box.clientHeight + 4 ? "auto" : "hidden";
+}
+function clearAsk() { $("ask").value = ""; growAsk(); }
+$("ask").addEventListener("input", growAsk);
+$("ask").addEventListener("keydown", e => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("askForm").requestSubmit(); }
+});
 $("askForm").onsubmit = async e => {
   e.preventDefault();
   const input = $("ask");
-  try { await api("/api/ask", "POST", {text: input.value, case_id: selected}); input.value = ""; message("qaMsg"); }
+  try { await api("/api/ask", "POST", {text: input.value, case_id: selected}); clearAsk(); message("qaMsg"); }
   catch (err) { message("qaMsg", err.message, true); }
+};
+
+// Insert: the question box's text becomes the answer of the latest question, in place of the model's
+// answer. The service shows program code as code.
+$("insertAnswer").addEventListener("mousedown", e => e.preventDefault());   // The question box keeps the focus.
+$("insertAnswer").onclick = async () => {
+  const text = $("ask").value;
+  if (!text.trim()) { message("qaMsg", "Type the answer to insert first.", true); $("ask").focus(); return; }
+  $("insertAnswer").disabled = true;
+  try { await api("/api/insert", "POST", {text, case_id: selected}); clearAsk(); message("qaMsg", "Inserted as the answer."); }
+  catch (err) { message("qaMsg", err.message, true); }
+  finally { $("insertAnswer").disabled = false; }
+};
+
+// Hide conversation: the list of earlier questions and answers beside the answer is put away. This browser
+// remembers the choice.
+function showConversation(hidden) {
+  panel.setHistoryHidden(hidden);
+  $("hideConversation").textContent = hidden ? "Show conversation" : "Hide conversation";
+  $("hideConversation").setAttribute("aria-pressed", String(hidden));
+  $("hideConversation").title = hidden ? "Show the list of earlier questions and answers beside the answer"
+    : "Hide the list of earlier questions and answers beside the answer";
+}
+try { showConversation(localStorage.getItem("vca.hideConversation") === "1"); } catch { showConversation(false); }
+$("hideConversation").onclick = () => {
+  const hidden = $("hideConversation").getAttribute("aria-pressed") !== "true";
+  try { localStorage.setItem("vca.hideConversation", hidden ? "1" : "0"); } catch {}
+  showConversation(hidden);
 };
 
 // Typing (F8): the browser extension signed in to this account types the question box's text, like a
@@ -533,7 +574,7 @@ function typingDone(run, result = {}) {
   }
   showTyping(null);
   if (result.error) message("qaMsg", result.error, true);
-  else if (result.ok) { $("ask").value = ""; message("qaMsg", "Typed."); }
+  else if (result.ok) { clearAsk(); message("qaMsg", "Typed."); }
   else if (result.stopped) message("qaMsg", "Typing stopped" + (result.left ? ", " + result.left + " characters left. Press Typing again to go on." : "."));
   else message("qaMsg");
 }

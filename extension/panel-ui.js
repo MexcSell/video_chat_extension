@@ -6,7 +6,7 @@
  *
  * Optional: theme ("dark" | "light"), method (1 | 2, the layout; 2 unless embedded), textSize ({1: px, 2: px},
  * the text of questions and answers in each method), onSentences(n) sets how many sentences an answer has, onType(text) types the question box's text into the page (F8),
- * onDraft(text) hears the question box as it is typed. F9 is Generate Answer. In "window" mode the
+ * onDraft(text) hears the question box as it is typed. setHistoryHidden(true) puts the reader's conversation list away. F9 is Generate Answer. In "window" mode the
  * panel listens for F8 and F9 itself; on a page, typer.js does and calls p.generate().
  */
 (function () {
@@ -194,6 +194,11 @@ h4.answer-block{font-size:1em;color:var(--answer-accent)}
 .answer-block code{font:500 .85em/1.45 ui-monospace,Consolas,monospace;background:var(--code-bg);
   border:1px solid rgba(127,149,140,.35);border-radius:.32em;padding:.04em .28em;white-space:pre-wrap}
 .answer-error{display:block;color:#ffaaa3}.light .answer-error{color:#982d29}
+/* A fenced block (three backticks before and after): program code, kept line for line in a monospaced box that scrolls sideways. */
+pre.answer-code{white-space:pre;overflow-x:auto;overflow-wrap:normal;tab-size:4;padding:.6em .8em;border-radius:.4em;
+  background:var(--code-bg);border:1px solid rgba(127,149,140,.35);font:500 .82em/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  user-select:text;-webkit-user-select:text;cursor:text}
+pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space:inherit}
 .panel.reader{container-type:inline-size}
 .panel.reader.method2{--rail:clamp(195px,26%,310px);--paper:#1b222b;--rail-bg:#151c23;
   --reading-ink:#edf1f3;--reading-muted:#b1bfca;--edge:rgba(159,178,180,.2);--question-accent:#8cc9c1;
@@ -230,12 +235,16 @@ h4.answer-block{font-size:1em;color:var(--answer-accent)}
 .reader.method2 .foot{border-color:var(--edge);background:var(--rail-bg)}
 .reader.method2 .foot button{background:rgba(116,177,167,.15);color:var(--reading-ink)}
 .bar .history-toggle{display:none}
+/* Conversation hidden: the answer takes the whole width, and History does not show it either. */
+.reader.method2.history-hidden .body{grid-template-columns:minmax(0,1fr)}
+.reader.method2.history-hidden .scroll{display:none}
 @container(max-width:650px){
   .reader.method2 .body{display:block}
   .reader.method2 .m2,.reader.method2.history-open .scroll{position:absolute;inset:0}
   .reader.method2 .scroll,.reader.method2.history-open .m2{display:none}
   .reader.method2.history-open .scroll{display:block;border:0}
   .reader.method2 .bar .history-toggle{display:block;color:var(--reading-ink);padding:4px 10px}
+  .reader.method2.history-hidden .bar .history-toggle,.reader.method2.history-hidden .scroll{display:none}
 }
 
 `;
@@ -244,7 +253,8 @@ h4.answer-block{font-size:1em;color:var(--answer-accent)}
   const MAX_SENTENCES = 30;   // The most sentences an answer can have (the service device checks the same).
   const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 
-  // The model emits a small Markdown subset. Build text nodes even for HTML-looking input.
+  // The model emits a small Markdown subset, and an answer put in with Insert may hold fenced code (```).
+  // Build text nodes even for HTML-looking input.
   function appendInline(parent, text) {
     const tokens = /`([^`\n]+)`|\*\*([^*\n]+)\*\*|\*([^*\n]+)\*/g;
     let end = 0;
@@ -263,8 +273,19 @@ h4.answer-block{font-size:1em;color:var(--answer-accent)}
     const previous = renderedAnswers.get(target);
     if (previous?.text === text && previous.error === error) return;
     const fragment = document.createDocumentFragment();
-    let block = null;
+    let block = null, code = null;   // code: the <code> of an open fenced block; its lines are kept as they are.
     for (const line of text.split(/\r?\n/)) {
+      if (/^\s*```/.test(line)) {
+        if (code) { code = null; block = null; continue; }
+        const pre = document.createElement("pre");
+        pre.className = "answer-block answer-code";
+        code = pre.appendChild(document.createElement("code"));
+        const language = line.trim().slice(3).trim();
+        if (language) pre.dataset.language = language;
+        fragment.append(pre);
+        continue;
+      }
+      if (code) { code.append((code.firstChild ? "\n" : "") + line); continue; }
       if (!line.trim()) { block = null; continue; }
       const heading = /^#{1,6}\s+(.+)$/.exec(line);
       if (heading) {
@@ -543,6 +564,11 @@ h4.answer-block{font-size:1em;color:var(--answer-accent)}
         historyToggle.textContent = open ? "Back to answer" : "History";
         historyToggle.setAttribute("aria-expanded", String(open));
       }
+    }
+    // Hide conversation (reader): the list of questions and answers is put away, and the answer has the room.
+    function setHistoryHidden(hidden) {
+      el.classList.toggle("history-hidden", !!hidden);
+      if (hidden) showHistory(false);
     }
     let method = mode === "embedded" ? 1 : 2;
     let latest = null;        // The last question asked: { id, question, answer, error, done }.
@@ -885,7 +911,7 @@ h4.answer-block{font-size:1em;color:var(--answer-accent)}
     sp.addEventListener("pointerup", endSplit);
     sp.addEventListener("pointercancel", endSplit);
 
-    return { handle, setOpacity, setTheme, setMethod, setTextSize, setSplit, generate: runGenerate, typeNow, status, el, destroy() { el.remove(); style.remove(); window.removeEventListener("resize", applyRect); } };
+    return { handle, setOpacity, setTheme, setMethod, setTextSize, setSplit, setHistoryHidden, generate: runGenerate, typeNow, status, el, destroy() { el.remove(); style.remove(); window.removeEventListener("resize", applyRect); } };
   }
 
   if (typeof module !== "undefined") module.exports = { conversationText, conversationFile };

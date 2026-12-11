@@ -21,7 +21,7 @@ from aiohttp.test_utils import TestClient, TestServer
 import aiohttp
 import learning
 import speech
-from server import APP, digest, make_app
+from server import APP, digest, inserted_answer, looks_like_code, make_app
 from storage import Store, password_hash
 
 
@@ -2569,6 +2569,57 @@ print(json.dumps({"type":"turn.completed"}))
                 self.assertIn("Cobalt cut runtime by 37 percent.", prompt)
             await self.call("DELETE", f"/api/knowledge/{item['id']}", self.admin)
             self.assertEqual(app.store.one("SELECT count(*) FROM prompt_search WHERE prompt_search MATCH 'Cobalt'")[0], 0)
+
+    async def test_insert_replaces_the_latest_answer(self):
+        app = self.service[APP]
+        await self.call("POST", "/api/insert", self.admin, {"text": "Too soon."}, status=409)   # No question yet.
+        case = (await self.call("POST", "/api/ask", self.admin, {"text": "First?"}))["case_id"]
+        await asyncio.gather(*(task for _, task in list(app.answers.values())))
+        await self.call("POST", "/api/ask", self.admin, {"text": "How do you add two numbers?"})
+        await asyncio.gather(*(task for _, task in list(app.answers.values())))
+        await self.call("POST", "/api/insert", self.admin, {"text": "   ", "case_id": case}, status=400)
+        result = await self.call("POST", "/api/insert", self.admin, {"text": "I just add them.", "case_id": case})
+        first, second = (await self.call("GET", f"/api/cases/{case}", self.admin))["items"]
+        self.assertEqual((first["answer"], second["answer"]), ("An answer.", "I just add them."))
+        self.assertEqual((second["id"], second["done"], second["error"]), (result["id"], 1, ""))
+        # Program code is kept line for line in a fenced block, so every window shows it as code.
+        code = "def add(a, b):\n    return a + b\n"
+        await self.call("POST", "/api/insert", self.admin, {"text": code})
+        last = (await self.call("GET", f"/api/cases/{case}", self.admin))["items"][-1]
+        self.assertEqual(last["answer"], "```\ndef add(a, b):\n    return a + b\n```")
+        # Another account's case is not found.
+        member = await self.member()
+        await self.call("POST", "/api/insert", member, {"text": "Mine.", "case_id": case}, status=404)
+
+    async def test_insert_stops_an_answer_being_written(self):
+        app = self.service[APP]
+        started = asyncio.Event()
+
+        async def model_stream(user, model, messages, notes=False):
+            yield "Half an ans"
+            started.set()
+            await asyncio.sleep(60)
+            yield "wer."
+
+        with patch.object(app, "model_stream", model_stream):
+            case = (await self.call("POST", "/api/ask", self.admin, {"text": "Slow?"}))["case_id"]
+            await asyncio.wait_for(started.wait(), 2)
+            await self.call("POST", "/api/insert", self.admin, {"text": "Fast.", "case_id": case})
+        self.assertEqual(app.answers, {})
+        [turn] = (await self.call("GET", f"/api/cases/{case}", self.admin))["items"]
+        self.assertEqual((turn["answer"], turn["done"], turn["error"]), ("Fast.", 1, ""))
+
+    def test_code_is_told_from_speech(self):
+        for code in ["def add(a, b):\n    return a + b", "for (let i = 0; i < n; i++) {\n  sum += i;\n}", "x = 5",
+                     'print("hi")', "SELECT id, name FROM users WHERE id = 1;", "const f = (a) => a * 2;",
+                     "import os\nimport sys\n\nprint(os.getcwd())", "if x > 3:\n    y = 2\nelse:\n    y = 1"]:
+            self.assertTrue(looks_like_code(code), code)
+        for speech in ["I would use a for loop here.", "Hello, my name is Luca.", "For example, the cache keeps ten items.",
+                       "I think we should retry the request.\nThen we check the status field.", "Sure: I can start on Monday.",
+                       "I led a team of five engineers (two seniors).", "import costs went up last year"]:
+            self.assertFalse(looks_like_code(speech), speech)
+        self.assertEqual(inserted_answer("  Plain words.  "), "Plain words.")
+        self.assertEqual(inserted_answer("```js\nx = 1\n```"), "```js\nx = 1\n```")   # Already fenced.
 
     async def test_learning_refuses_what_it_cannot_learn(self):
         member = await self.member()
