@@ -1172,8 +1172,11 @@ async def llm_ids(request):
 async def codex_login(request):
     if not request[USER]["admin"]:
         fail(403, "Only the administrator can connect ChatGPT")
+    begin = request.method == "POST"
+    # {"replace": true} signs in again while connected. The current token stays until the new one is in.
+    replace = begin and request.can_read_body and (await body(request)).get("replace") is True
     try:
-        return web.json_response(await request.app[APP].codex.login(request.method == "POST"))
+        return web.json_response(await request.app[APP].codex.login(begin, replace))
     except (ValueError, OSError, TimeoutError) as exc:
         fail(502, str(exc) or "OpenAI device sign-in timed out. Try again.")
 

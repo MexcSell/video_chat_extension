@@ -144,7 +144,8 @@ function showLlm() {
 }
 async function listModels() {
   llmModels = (await api("/api/models/llm")).models;
-  $("connectGpt").hidden = llmModels.includes("codex:default");
+  // Connected, the same button signs in again and replaces the GPT token in use.
+  $("connectGpt").textContent = llmModels.includes("codex:default") ? "Replace GPT token" : "Connect ChatGPT";
   showLlm();
   showLearnModels(llmModels);
   return llmModels;
@@ -246,22 +247,36 @@ action("saveEndpoint", "modelMsg", async () => {
 action("listLlm", "modelMsg", async () => {
   const names = await listModels(); message("modelMsg", names.length + " models available");
 });
+const GPT_DEVICE = "https://auth.openai.com/codex/device";
 action("connectGpt", "gptStatus", async () => {
+  const replace = llmModels.includes("codex:default");
+  // Opened now, while the click still counts, so the browser allows it. It goes to ChatGPT once the code is
+  // known. If it is blocked, the link in the card opens the same page.
+  const tab = window.open("", "_blank");
+  if (tab) tab.opener = null;
+  let signedIn = false, sent = false;
   try {
-    let login = await api("/api/models/codex/login", "POST");
+    let login = await api("/api/models/codex/login", "POST", replace ? {replace: true} : undefined);
+    // A service from before Replace GPT token answers a replace with "connected" and starts no sign-in.
+    if (replace && !login.code) throw new Error("Restart the service, then click Replace GPT token again.");
+    if (login.code && tab) { tab.location.href = GPT_DEVICE; sent = true; }
     while (!login.connected && login.code) {
       $("gptCode").textContent = login.code;
       $("gptLogin").hidden = false;
       await new Promise(resolve => setTimeout(resolve, 3000));
       login = await api("/api/models/codex/login");
     }
-    if (!login.connected) throw new Error("ChatGPT sign-in ended. Click Connect ChatGPT to try again.");
+    signedIn = login.signed_in || (!replace && login.connected);
+    if (!signedIn) throw new Error(replace ? "ChatGPT sign-in ended. The GPT token in use is unchanged."
+      : "ChatGPT sign-in ended. Click Connect ChatGPT to try again.");
     $("gptLogin").hidden = true;
     message("gptStatus", "Checking the connection with a short GPT request…");
     await api("/api/models/codex/check", "POST");
     await listModels();
-    message("gptStatus", "ChatGPT connected. Choose a GPT model to use it.");
+    message("gptStatus", replace ? "GPT token replaced. Answers now use the new ChatGPT sign-in."
+      : "ChatGPT connected. Choose a GPT model to use it.");
   } finally {
+    if (tab && !sent) tab.close();   // Nothing to sign in to: close the blank tab.
     $("gptCode").textContent = "";
     $("gptLogin").hidden = true;
   }

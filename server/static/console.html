@@ -41,8 +41,8 @@ accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.pptx,.xlsx,.odt,.odp,.ods,.txt,
 <div class="actions"><button id="saveAudioEvery">Save</button></div><small>From 0 to 3000 ms. 0 sends the audio as soon as it is compressed. Applies to the service-device method from the next Start support.</small>
 <hr><label>LLM endpoint<input id="endpoint" type="url" spellcheck="false"></label><button id="saveEndpoint">Save endpoint</button>
 <label>LLM model<select id="llm"></select></label>
-<div class="actions"><button id="saveLlm">Save model</button><button id="listLlm">Refresh list</button><button id="connectGpt">Connect ChatGPT</button></div><small id="modelMsg" role="status"></small>
-<div id="gptLogin" hidden>Open <a href="https://auth.openai.com/codex/device" target="_blank" rel="noopener noreferrer">ChatGPT device sign-in</a> and enter <strong id="gptCode"></strong> to let approved accounts use this plan.</div>
+<div class="actions"><button id="saveLlm">Save model</button><button id="listLlm">Refresh list</button><button id="connectGpt" title="Opens ChatGPT to sign in. The new sign-in's token replaces the GPT token in use.">Connect ChatGPT</button></div><small id="modelMsg" role="status"></small>
+<div id="gptLogin" hidden>In the <a href="https://auth.openai.com/codex/device" target="_blank" rel="noopener noreferrer">ChatGPT device sign-in</a> tab, sign in and enter <strong id="gptCode"></strong>. Its token then answers for approved accounts. Until you finish, the token in use stays.</div>
 <small id="gptStatus" role="status"></small></section>
 <section id="windows" class="card" hidden><h3>Windows app</h3><p>Turns your speech into English, then types it into the box you are in or speaks it with an English voice. Any approved account can sign in to it.</p>
 <a class="button" id="downloadWindows" href="/download/windows.zip" download>Windows ↓</a>

@@ -11,6 +11,8 @@ import tempfile
 from pathlib import Path
 
 PREFIX = "codex:"
+# Sign-ins keep the token in the home's auth.json, the file a replacement moves into place.
+FILE_STORE = ("-c", 'cli_auth_credentials_store="file"')
 SETUP = "Connect ChatGPT in the administrator's Models card."
 # Subnet Scout's answer-only CLI settings. No host tools are needed for Q&A or Learning.
 TOOLS_OFF = ("shell_tool", "unified_exec", "code_mode_host", "apps", "plugins", "hooks", "multi_agent",
@@ -29,6 +31,8 @@ async def stop(proc):
 class CodexProvider:
     def __init__(self, data_dir):
         self.home = (Path(data_dir) / "codex").resolve()
+        # A sign-in runs in its own home. Its token replaces the one in use only once it has finished.
+        self.staging = (Path(data_dir) / "codex-login").resolve()
         self.cli = shutil.which(os.getenv("CODEX_CLI", "codex"))
         self.env = {"CODEX_HOME": str(self.home), "HOME": str(self.home), "PATH": os.defpath + ":/usr/local/bin",
                     "NO_COLOR": "1", "LANG": "C.UTF-8"}
@@ -37,25 +41,31 @@ class CodexProvider:
         self.login_proc = None
         self.code = ""
 
-    async def start(self, *args, cwd=None, stdin=asyncio.subprocess.DEVNULL):
+    async def start(self, *args, cwd=None, stdin=asyncio.subprocess.DEVNULL, home=None):
         if not self.cli:
             raise ValueError("Install the Codex CLI for the website service and restart it.")
-        return await asyncio.create_subprocess_exec(self.cli, *args, cwd=cwd or self.home, env=self.env,
+        home = home or self.home
+        env = {**self.env, "CODEX_HOME": str(home), "HOME": str(home)}
+        return await asyncio.create_subprocess_exec(self.cli, *args, cwd=cwd or home, env=env,
             stdin=stdin, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True)
 
-    async def models(self):
-        if not self.cli or not self.home.is_dir():
-            return []
+    async def signed_in(self, home):
+        """Whether the CLI in this home is signed in with a ChatGPT plan."""
+        if not self.cli or not home.is_dir():
+            return False
         proc = None
         try:
-            proc = await self.start("login", "status")
+            proc = await self.start("login", "status", *FILE_STORE, home=home)
             output, _ = await asyncio.wait_for(proc.communicate(), 5)
-            if proc.returncode or b"logged in using chatgpt" not in output.lower():
-                return []
+            return not proc.returncode and b"logged in using chatgpt" in output.lower()
         except (OSError, TimeoutError):
-            return []
+            return False
         finally:
             await stop(proc)
+
+    async def models(self):
+        if not await self.signed_in(self.home):
+            return []
         names = [PREFIX + "default"]
         try:
             cache = json.loads((self.home / "models_cache.json").read_text())
@@ -68,16 +78,28 @@ class CodexProvider:
             pass
         return list(dict.fromkeys(names))
 
-    async def login(self, begin):
+    async def login(self, begin, replace=False):
+        """Report or start a ChatGPT device sign-in. "signed_in" marks the answer that installed a new token.
+
+        replace starts a new sign-in even while a token works. That token stays in use until the new sign-in
+        finishes, so an abandoned or failed one changes nothing."""
         async with self.login_lock:
-            if await self.models():
-                return {"connected": True}
-            if self.login_proc and self.login_proc.returncode is None:
+            proc = self.login_proc
+            if proc and proc.returncode is None:
                 return {"connected": False, "code": self.code}
-            if not begin:
-                return {"connected": False}
-            self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
-            proc = await self.start("login", "--device-auth")
+            if proc:   # A sign-in ended since the last answer: install its token if it finished.
+                self.login_proc, self.code = None, ""
+                installed = not proc.returncode and await self.install()
+                shutil.rmtree(self.staging, ignore_errors=True)
+                if installed:
+                    return {"connected": bool(await self.models()), "signed_in": True}
+                return {"connected": bool(await self.models()), "failed": True}
+            connected = bool(await self.models())
+            if not begin or (connected and not replace):
+                return {"connected": connected}
+            shutil.rmtree(self.staging, ignore_errors=True)
+            self.staging.mkdir(mode=0o700, parents=True)
+            proc = await self.start("login", "--device-auth", *FILE_STORE, home=self.staging)
             try:
                 async with asyncio.timeout(25):
                     async for line in proc.stdout:
@@ -90,9 +112,20 @@ class CodexProvider:
             finally:
                 if proc is not self.login_proc:
                     await stop(proc)
+                    shutil.rmtree(self.staging, ignore_errors=True)
+
+    async def install(self):
+        """Move a finished sign-in's token over the one in use. Other CLI state in the home is kept."""
+        token = self.staging / "auth.json"
+        if not token.is_file() or not await self.signed_in(self.staging):
+            return False
+        self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.replace(token, self.home / "auth.json")   # Both are under the data folder: one atomic rename.
+        return True
 
     async def close(self):
         await stop(self.login_proc)
+        shutil.rmtree(self.staging, ignore_errors=True)
 
     async def reply(self, name, messages, timeout, effort="low"):
         if name not in await self.models():

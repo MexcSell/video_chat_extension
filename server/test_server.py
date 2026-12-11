@@ -2021,15 +2021,25 @@ print(json.dumps({{"type": "result", "is_error": False, "result": "Yeah, for sur
 from pathlib import Path
 home = Path(os.environ["CODEX_HOME"])
 args = sys.argv[1:]
+if args[0] == "login":
+    assert args[-2:] == ["-c", 'cli_auth_credentials_store="file"'], args
+    args = args[:-2]
 if args == ["login", "status"]:
-    if (home / "authorized").exists():
+    if (home / "auth.json").exists():
         print("Logged in using ChatGPT")
         sys.exit(0)
     sys.exit(1)
 if args == ["login", "--device-auth"]:
+    # The test answers for the person at ChatGPT: a token, or "deny".
+    answer = Path(__file__).with_name("device-answer")
     print("ABCD-12345", flush=True)
-    while not (home / "authorized").exists():
+    while not answer.exists():
         time.sleep(0.01)
+    token = answer.read_text()
+    answer.unlink()
+    if token == "deny":
+        sys.exit(1)
+    (home / "auth.json").write_text(token)
     sys.exit(0)
 assert args[0] == "exec" and "-" == args[-1] and "--ephemeral" in args
 assert "read-only" in args and "shell_tool" in args and "--ignore-user-config" in args
@@ -2059,13 +2069,38 @@ print(json.dumps({"type":"turn.completed"}))
         await self.call("POST", route, member, status=403)
         await self.call("POST", "/api/models/codex/check", member, status=403)
         await self.call("PUT", "/api/models", self.admin, {"llm": "codex:default"}, status=400)
+        answer = fake.with_name("device-answer")
+
+        async def finish(token):   # The person at ChatGPT signs in (or not); the CLI then exits.
+            answer.write_text(token)
+            while app.codex.login_proc.returncode is None:
+                await asyncio.sleep(0.01)
+            return await self.call("GET", route, self.admin)
+
         pending = await self.call("POST", route, self.admin)
         self.assertEqual(pending["code"], "ABCD-12345")
         self.assertEqual(await self.call("POST", route, self.admin), pending)
+        self.assertEqual(await self.call("GET", route, self.admin), pending)
+        app.codex.home.mkdir(parents=True)
         app.codex.home.joinpath("models_cache.json").write_text(json.dumps({"models": [
             {"slug": "test-gpt", "visibility": "list"}, {"slug": "hidden", "visibility": "hide"}]}))
-        app.codex.home.joinpath("authorized").touch()
-        self.assertTrue((await self.call("GET", route, self.admin))["connected"])
+        self.assertEqual(await finish("first-token"), {"connected": True, "signed_in": True})
+        self.assertEqual(app.codex.home.joinpath("auth.json").read_text(), "first-token")
+        self.assertFalse(app.codex.staging.exists())
+        # Connected, a plain Connect does nothing; Replace GPT token signs in again.
+        self.assertEqual(await self.call("POST", route, self.admin), {"connected": True})
+        await self.call("POST", route, member, {"replace": True}, status=403)
+        self.assertEqual((await self.call("POST", route, self.admin, {"replace": True}))["code"], "ABCD-12345")
+        # While the new sign-in waits, and after it is abandoned, the token in use stays.
+        self.assertEqual(app.codex.home.joinpath("auth.json").read_text(), "first-token")
+        self.assertEqual(await finish("deny"), {"connected": True, "failed": True})
+        self.assertEqual(app.codex.home.joinpath("auth.json").read_text(), "first-token")
+        await self.call("POST", route, self.admin, {"replace": True})
+        self.assertEqual(await finish("second-token"), {"connected": True, "signed_in": True})
+        self.assertEqual(app.codex.home.joinpath("auth.json").read_text(), "second-token")
+        self.assertTrue(app.codex.home.joinpath("models_cache.json").exists())
+        self.assertFalse(app.codex.staging.exists())
+        self.assertEqual(await self.call("GET", route, self.admin), {"connected": True})
         self.assertTrue((await self.call("POST", "/api/models/codex/check", self.admin))["ok"])
         self.assertEqual((await self.call("GET", "/api/models/llm", member))["models"],
                          ["sample", "codex:default", "codex:test-gpt"])
