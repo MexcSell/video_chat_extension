@@ -4,6 +4,9 @@ Video Chat Assistant for Windows
 Speak in your language. The app turns it into English text and either
 types it into the box you are in, or says it with an English voice.
 
+This folder also holds Questions & answers (start-qa.bat): the browser
+extension's job for meeting apps on the desktop. See README-QA.txt.
+
 Install
 -------
 1. Install Python 3.10 to 3.13 from python.org. Keep "tcl/tk and IDLE" selected.

@@ -1,0 +1,4 @@
+# Questions & answers (vca_qa.py). install-qa.bat adds these to what install.bat installs.
+soundcard>=0.4.4  # Copies what the speakers play (WASAPI loopback): the other person in the meeting.
+pystray>=0.19     # The icon in the notification area.
+pillow>=10        # Draws that icon.
