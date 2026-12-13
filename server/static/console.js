@@ -229,6 +229,12 @@ action("createOperator", "operatorMsg", async () => {
   message("operatorMsg", "Created " + name + ". Their build is downloading; send them the zip.");
   await refreshUsers(true);
 });
+// The Windows app, from the top bar. The browser sends this account's sign-in with it.
+$("downloadWindows").onclick = () => {
+  const link = document.createElement("a");
+  link.href = "/download/windows.zip"; link.download = "";
+  link.click();
+};
 // This account's own extension build, from the top bar: it signs in as this account. A new download revokes the
 // previous one. Always the signed-in account, never one an administrator is viewing (no ?as=).
 $("downloadMine").onclick = async () => {
@@ -549,6 +555,8 @@ function showConversation(hidden) {
     : "Hide the list of earlier questions and answers beside the answer";
 }
 try { showConversation(localStorage.getItem("vca.hideConversation") === "1"); } catch { showConversation(false); }
+// Pressed in the Q&A window (Open window) of this browser: this page follows.
+window.addEventListener("storage", e => { if (e.key === "vca.hideConversation") showConversation(e.newValue === "1"); });
 $("hideConversation").onclick = () => {
   const hidden = $("hideConversation").getAttribute("aria-pressed") !== "true";
   try { localStorage.setItem("vca.hideConversation", hidden ? "1" : "0"); } catch {}
@@ -1004,12 +1012,13 @@ async function refreshUsers(force) {
   api("/api/models/llm").then(r => showLearnModels(r.models)).catch(() => showLearnModels([]));
   api("/api/downloads").then(d => {
     const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + " KB" : Math.round(n / 1e6) + " MB";
-    if (d.windows) {  // Sent to the administrator only. The Windows card is the only part of this reply used.
-      $("windows").hidden = false;
-      $("downloadWindows").textContent = "Windows · " + size(d.windows.bytes) + " ↓";
-      message("windowsMsg", d.windows.built
+    if (d.windows) {  // Download for Windows, in every account's top bar.
+      const how = d.windows.built
         ? "A standalone app. Unzip it on Windows and run VideoChatAssistant.exe. No Python needed."
-        : "Unzip it on Windows, run install.bat, then start.bat. Needs Python 3.10 to 3.13 from python.org.");
+        : "Unzip it on Windows, run install.bat, then start.bat. Needs Python 3.10 to 3.13 from python.org.";
+      $("downloadWindows").hidden = false;
+      $("downloadWindows").title = "The Windows app · " + size(d.windows.bytes) + ". " + how;
+      message("windowsMsg", "Every account downloads it with Download for Windows at the top of the page. " + how);
     }
   }).catch(() => {});
   $("changePassword").hidden = !!me.operator;   // An operator's password is set by the administrator.

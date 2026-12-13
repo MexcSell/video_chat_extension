@@ -54,11 +54,11 @@ here, and the other way round.
 
 Start support
 -------------
-Press Start support, in the window or in the tray menu, and enter your
-password. The program then sends what this computer's speakers play to the
-service device. That is the other person in the meeting, as a browser
-tab's sound is for the extension. It never opens the microphone, and it
-changes no sound setting. While it listens, a small bar next to the button
+Press Start support, in the window or in the tray menu. It does not ask for
+the password: signing in already did. The program then sends what this
+computer's speakers play to the service device. That is the other person
+in the meeting, as a browser tab's sound is for the extension. It never
+opens the microphone, and it changes no sound setting. While it listens, a small bar next to the button
 moves with the call's sound. If the call plays through headphones or
 another device, choose it under Settings > Call audio from.
 Each Start support begins a new case, as in the extension.

@@ -1094,6 +1094,42 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
         ws = await self.capture("/ws/text", member, "private")
         await ws.close()
 
+    async def test_the_windows_program_starts_support_without_the_password(self):
+        # Its sign-in always took the password, so its Start support does not ask again. The extension's still does.
+        await self.member()
+        desktop = (await self.call("POST", "/api/login", data={"username": "member", "password": "private",
+                                                               "client": "desktop"}))["token"]
+        for path in ("/ws/audio", "/ws/text"):
+            ws = await self.socket(path, desktop)
+            await ws.send_json({"type": "confirm"})
+            self.assertEqual((await ws.receive_json(timeout=5))["type"], "confirmed")
+            await ws.close()
+        extension = (await self.call("POST", "/api/login", data={"username": "member", "password": "private",
+                                                                 "client": "extension"}))["token"]
+        self.assertEqual(await self.refused("/ws/text", extension, {"type": "confirm"}), "Confirm your password to start support")
+        # An administrator's Windows program viewing another account (?as=) still confirms with a password.
+        uid = (await self.member_row())["id"]
+        admin_desktop = (await self.call("POST", "/api/login", data={"username": "admin", "password": "test-admin",
+                                                                     "client": "desktop"}))["token"]
+        self.assertEqual(await self.refused(f"/ws/text?as={uid}", admin_desktop, {"type": "confirm"}),
+                         "Confirm your password to start support")
+        # A session from before sessions recorded their program asks for the password as before.
+        self.service[APP].store.write("UPDATE sessions SET client='' WHERE digest=?", (digest(desktop),))
+        self.assertEqual(await self.refused("/ws/text", desktop, {"type": "confirm"}), "Confirm your password to start support")
+
+    async def test_the_windows_program_still_waits_for_admin_approval(self):
+        await self.member()
+        desktop = (await self.call("POST", "/api/login", data={"username": "member", "password": "private",
+                                                               "client": "desktop"}))["token"]
+        await self.needs_approval()
+        ws = await self.socket("/ws/text", desktop)
+        await ws.send_json({"type": "confirm"})
+        self.assertEqual((await ws.receive_json(timeout=5))["type"], "waiting")
+        ask = (await self.support_asks())[0]
+        await self.call("PUT", f"/api/admin/support-asks/{ask['id']}", self.admin, {"allow": True})
+        self.assertEqual((await ws.receive_json(timeout=5))["type"], "confirmed")
+        await ws.close()
+
     async def test_capture_socket_needs_the_password_first(self):
         member = await self.member()
         store = self.service[APP].store
@@ -2446,12 +2482,14 @@ print(json.dumps({"type":"turn.completed"}))
         self.assertIn("large-v3", translator.choices)
         self.assertFalse(any(n.endswith(".en") or "turbo" in n or "distil" in n for n in translator.choices))
 
-    async def test_windows_download_is_for_the_administrator(self):
+    async def test_windows_download_is_for_every_account(self):
+        # Each account's website has Download for Windows in its top bar; the administrator's too.
         member = await self.member()
-        self.assertNotIn("windows", await self.call("GET", "/api/downloads", member))
-        await self.call("GET", "/download/windows.zip", member, status=403)
-        size = (await self.call("GET", "/api/downloads", self.admin))["windows"]["bytes"]
-        async with self.client.get("/download/windows.zip", headers={"Authorization": "Bearer " + self.admin}) as response:
+        size = (await self.call("GET", "/api/downloads", member))["windows"]["bytes"]
+        self.assertEqual((await self.call("GET", "/api/downloads", self.admin))["windows"]["bytes"], size)
+        async with self.client.get("/download/windows.zip") as response:
+            self.assertEqual(response.status, 401, "not without signing in")
+        async with self.client.get("/download/windows.zip", headers={"Authorization": "Bearer " + member}) as response:
             self.assertEqual(response.status, 200)
             archive = zipfile.ZipFile(io.BytesIO(await response.read()))
         names = archive.namelist()

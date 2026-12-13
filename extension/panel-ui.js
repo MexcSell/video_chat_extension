@@ -6,7 +6,11 @@
  *
  * Optional: theme ("dark" | "light"), method (1 | 2, the layout; 2 unless embedded), textSize ({1: px, 2: px},
  * the text of questions and answers in each method), onSentences(n) sets how many sentences an answer has, onType(text) types the question box's text into the page (F8),
- * onDraft(text) hears the question box as it is typed. setHistoryHidden(true) puts the reader's conversation list away. F9 is Generate Answer. In "window" mode the
+ * onDraft(text) hears the question box as it is typed. setHistoryHidden(true) puts the reader's conversation list away.
+ * conversationButton puts a Hide conversation button in the bar (historyHidden: hidden at the start), and in a reader
+ * window a divider sets the conversation list's width (rail: % of the window); onChange hears {historyHidden} and
+ * {rail}. layoutChoice: false keeps the panel in Method 2 and leaves the Method 1 / Method 2 choice out of its
+ * settings. F9 is Generate Answer. In "window" mode the
  * panel listens for F8 and F9 itself; on a page, typer.js does and calls p.generate().
  */
 (function () {
@@ -235,6 +239,9 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
 .reader.method2 .foot{border-color:var(--edge);background:var(--rail-bg)}
 .reader.method2 .foot button{background:rgba(116,177,167,.15);color:var(--reading-ink)}
 .bar .history-toggle{display:none}
+.panel:not(.method2) .bar [data-a="conversation"]{display:none}
+/* A reader window: the divider between the answer and the conversation list sets the list's width. */
+.panel.reader.method2:not(.embedded):not(.history-hidden) .split{display:block;left:calc(100% - var(--rail))}
 /* Conversation hidden: the answer takes the whole width, and History does not show it either. */
 .reader.method2.history-hidden .body{grid-template-columns:minmax(0,1fr)}
 .reader.method2.history-hidden .scroll{display:none}
@@ -245,6 +252,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
   .reader.method2.history-open .scroll{display:block;border:0}
   .reader.method2 .bar .history-toggle{display:block;color:var(--reading-ink);padding:4px 10px}
   .reader.method2.history-hidden .bar .history-toggle,.reader.method2.history-hidden .scroll{display:none}
+  .panel.reader.method2:not(.embedded):not(.history-hidden) .split{display:none}
 }
 
 `;
@@ -338,8 +346,10 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
         <div class="rec" hidden title="The other person's audio is being turned into text">Transcribing</div>
         ${o.reader ? '<button class="history-toggle" data-a="history" aria-expanded="false">History</button>' : ""}
         <div class="btns">
+          ${o.conversationButton ? '<button data-a="conversation" aria-pressed="false">Hide conversation</button>' : ""}
           <button data-a="select" title="Text-select mode (drag-to-move is off)">Aa</button>
-          ${mode !== "embedded" ? '<button data-a="method" title="Method settings: how questions and answers are laid out">M2</button>' : ""}
+          ${mode !== "embedded" ? (o.layoutChoice === false ? '<button data-a="method" title="Text size and answer length">⚙</button>'
+            : '<button data-a="method" title="Method settings: how questions and answers are laid out">M2</button>') : ""}
           ${mode !== "embedded" ? '<button data-a="look" title="Light or dark, and transparency">◐</button>' : ""}
           ${mode === "overlay" ? '<button data-a="min" title="Minimize">–</button>' : ""}
           <button data-a="clear" title="Delete this case">⌫</button>
@@ -348,7 +358,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
         </div>
       </div>
       ${mode !== "embedded" ? `<div class="look meth" hidden>
-        <div class="seg" role="group" aria-label="Method"><button data-method="1">Method 1</button><button data-method="2">Method 2</button></div>
+        ${o.layoutChoice === false ? "" : '<div class="seg" role="group" aria-label="Method"><button data-method="1">Method 1</button><button data-method="2">Method 2</button></div>'}
         <label class="size" title="The text of the questions and answers, in this method. It never shrinks; what does not fit scrolls.">Text size
           <input type="range" min="12" max="48" step="1" aria-label="Text size"><output></output></label>
         ${o.onSentences ? `<label title="How many sentences an answer has. It applies to your account, in every window.">Answer
@@ -513,6 +523,13 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       split = clamp(Number.isFinite(value) ? value : 50, 12, 88);
       el.style.setProperty("--split", split + "%");
     }
+    // The reader's conversation list, as a % of the panel's width. Until it is set, the layout's own width.
+    let rail = null;
+    function setRail(value) {
+      if (!Number.isFinite(value) || value <= 0) return;
+      rail = Math.round(clamp(value, 15, 65) * 10) / 10;
+      el.style.setProperty("--rail", rail + "%");
+    }
     const look = el.querySelector(".look.tone"), range = look?.querySelector("input"), rangeOut = look?.querySelector("output");
     const methRow = el.querySelector(".look.meth");
     let theme = "dark";
@@ -566,9 +583,16 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       }
     }
     // Hide conversation (reader): the list of questions and answers is put away, and the answer has the room.
+    const conversationButton = el.querySelector('.bar [data-a="conversation"]');
     function setHistoryHidden(hidden) {
       el.classList.toggle("history-hidden", !!hidden);
       if (hidden) showHistory(false);
+      if (conversationButton) {
+        conversationButton.textContent = hidden ? "Show conversation" : "Hide conversation";
+        conversationButton.setAttribute("aria-pressed", String(!!hidden));
+        conversationButton.title = hidden ? "Show the list of earlier questions and answers beside the answer"
+          : "Hide the list of earlier questions and answers beside the answer";
+      }
     }
     let method = mode === "embedded" ? 1 : 2;
     let latest = null;        // The last question asked: { id, question, answer, error, done }.
@@ -578,12 +602,12 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     const METHODS = { 1: "Every question and answer, side by side in a list.",
       2: "The question fills the panel while it is said. Generate Answer shows the answer large." };
     function setMethod(m) {
-      method = mode === "embedded" ? (o.reader ? 2 : 1) : +m === 1 ? 1 : 2;
+      method = mode === "embedded" ? (o.reader ? 2 : 1) : o.layoutChoice === false ? 2 : +m === 1 ? 1 : 2;
       el.classList.toggle("method2", method === 2);
       const btn = el.querySelector('.bar [data-a="method"]');
-      if (btn) btn.textContent = "M" + method;
+      if (btn && o.layoutChoice !== false) btn.textContent = "M" + method;
       methRow?.querySelectorAll("[data-method]").forEach(b => b.classList.toggle("on", +b.dataset.method === method));
-      if (methRow) methRow.querySelector("small").textContent = METHODS[method];
+      if (methRow) methRow.querySelector("small").textContent = o.layoutChoice === false ? "" : METHODS[method];
       if (method === 1) { scroll.scrollTop = scroll.scrollHeight; heading.textContent = "Question"; }
       if (sizeRange) setTextSize(textSize);
       render2();
@@ -679,7 +703,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       if (qbox.classList.contains("open") && !e.target.closest(".qfull,.more")) qbox.classList.remove("open");
     }, true);
 
-    applyRect(); setSplit(o.split); setOpacity(o.opacity == null ? 0.85 : o.opacity); setTheme(o.theme);
+    applyRect(); setSplit(o.split); setRail(o.rail); setHistoryHidden(o.historyHidden); setOpacity(o.opacity == null ? 0.85 : o.opacity); setTheme(o.theme);
     setTextSize(o.textSize); showSentences(3);
     setMethod(o.method ?? 2);
     if (mode === "overlay") window.addEventListener("resize", applyRect);
@@ -829,6 +853,11 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       const a = e.target.closest("button")?.dataset.a;
       if (a === "select") { el.classList.toggle("select"); e.target.classList.toggle("on"); }
       else if (a === "history") showHistory(!el.classList.contains("history-open"));
+      else if (a === "conversation") {
+        const hidden = !el.classList.contains("history-hidden");
+        setHistoryHidden(hidden);
+        emit({ historyHidden: hidden });
+      }
       else if (a === "look") { look.hidden = !look.hidden; e.target.classList.toggle("on", !look.hidden); }
       else if (a === "method") { methRow.hidden = !methRow.hidden; e.target.classList.toggle("on", !methRow.hidden); }
       else if (a === "clear" && caseId != null && confirm("Delete this case and its Q&A history?")) {
@@ -903,11 +932,14 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       sp.setPointerCapture(e.pointerId);
       sd = el.querySelector(".body").getBoundingClientRect();
     });
+    // In Method 2 of a reader window it is the edge of the conversation list, measured from the right.
+    const railDivider = () => method === 2 && !!o.reader;
     sp.addEventListener("pointermove", (e) => {
       if (!sd) return;
-      setSplit(((e.clientX - sd.left) / sd.width) * 100);
+      const at = ((e.clientX - sd.left) / sd.width) * 100;
+      if (railDivider()) setRail(100 - at); else setSplit(at);
     });
-    const endSplit = () => { if (sd) emit({ split }); sd = null; };
+    const endSplit = () => { if (sd) emit(railDivider() ? { rail } : { split }); sd = null; };
     sp.addEventListener("pointerup", endSplit);
     sp.addEventListener("pointercancel", endSplit);
 
