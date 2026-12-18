@@ -6,10 +6,10 @@
  *   p.handle(serverEvent)   // state | question | partial | draft | recording | answer_delta | answer_done | answer_error | typing_done
  *
  * Optional: theme ("dark" | "light"), method (2: the question and its answer with the conversation beside them; 1: a
- * list, side by side), textSize ({1: px, 2: px}, the text of each layout), spacing (px between what is being said, the
- * question, the answer and the conversation's entries), hideConversation (historyHidden is the same), rail (the
- * conversation's width, % of the panel; the divider beside it sets it), autoFit (true unless false: the question has
- * the room while it is said, then one line once its answer comes), questionSize (% for the question above the line
+ * list, side by side), textSize ({1: px, 2: px}, the text of each layout), spacing (px between the question, the
+ * answer and the conversation's entries), hideConversation (historyHidden is the same), rail (the
+ * conversation's width, % of the panel; the divider beside it sets it), autoFit (true unless false: the question view
+ * has the room while the other person speaks and while the question waits, then one line once its answer comes), questionSize (% for the question above the line
  * between it and the answer, without autoFit or once the line is dragged), layoutChoice: false (always the question and
  * answer layout, with no Layout in Settings), and what the buttons do: onAsk(text,
  * case_id), onType(text) types the box's text like a person (F8; null stops), onInsert(text, case_id), onGenerate(case_id)
@@ -98,28 +98,28 @@
 .head{flex:none;display:flex;align-items:center;gap:8px;min-height:32px;padding:4px 14px 2px}
 .head .label{flex:1;font-weight:700;color:var(--muted);font-size:max(11px,calc(var(--fs2,20px) * .8))}
 /* Above the line the question, below it the answer; the line is dragged to share the room. Fit automatically: the
-   question has the room while it is said (fit-question), then one line once its answer comes (fit-answer). */
+   question view has the room while the other person speaks (their words, as they are recognized) and while their
+   question waits for its answer (fit-question), then it is one line once the answer comes (fit-answer). */
 .qpane{flex:0 1 auto;min-height:0;overflow:hidden;display:flex;flex-direction:column}
 .hsplit{flex:none;position:relative;height:5px;background:var(--edge);cursor:row-resize;touch-action:none}
 .hsplit::before{content:"";position:absolute;inset:-4px 0}
 .hsplit:hover,.hsplit.drag{background:var(--on)}
 .panel.fit-question .qpane{flex:1 1 0}
-.panel.fit-question .said{max-height:none}
 .panel.fit-question .qtext{flex-shrink:3;max-height:none}
 .panel.fit-question .abox{flex:0 0 0;padding-block:0}
 .panel.fit-answer .qpane{flex:none}
-.panel.fit-answer .said{display:none}
 .panel.fit-answer .qtext{height:1.3em;max-height:1.3em;min-height:0}
 .panel.fit-answer .qtext.wait{height:auto;max-height:none}
 .panel.fit-line .qpane{flex:0 1 var(--qsize,40%)}
 .panel.fit-line .qtext{max-height:none}
-.said,.qtext,.abox{padding:0 14px;overflow-x:hidden;overflow-wrap:anywhere;font-size:var(--fs2,20px)}
-.said{flex:0 1 auto;min-height:1.4em;margin-bottom:calc(var(--gap) / 2);max-height:calc(var(--fs2,20px) * 2.8 + 4px);overflow-y:auto;
-  font-style:italic;line-height:1.4;color:var(--muted);white-space:pre-wrap}
-.said[hidden],.qtext[hidden]{display:none}
+.qtext,.abox{padding:0 14px;overflow-x:hidden;overflow-wrap:anywhere;font-size:var(--fs2,20px)}
+.qtext[hidden]{display:none}
 .qtext{flex:0 1 auto;min-height:1.3em;margin-bottom:var(--gap);max-height:calc(var(--fs2,20px) * 6 + 4px);overflow-y:auto;font-weight:700;
   font-size:calc(var(--fs2,20px) * 1.15);line-height:1.3;color:var(--question);white-space:pre-wrap}
 .qtext.wait{font-weight:400;font-size:var(--fs2,20px);color:var(--muted)}
+/* The other person's words as they are recognized, in the question view until they become the question. */
+.qtext.speech{font-style:italic}
+.qtext.speech::after{content:" ▍";font-style:normal;color:var(--muted);animation:b 1s steps(2) infinite}
 .abox{flex:1 1 0;min-height:0;overflow-y:scroll;padding-top:calc(var(--gap) / 2);padding-bottom:12px;line-height:1.5;color:var(--ink)}
 .abox.live::after,.row .a.live::after{content:"▍";color:var(--muted);animation:b 1s steps(2) infinite}
 @keyframes b{50%{opacity:0}}
@@ -187,7 +187,7 @@
 .panel .chip .x{flex:none;padding:2px 7px;background:transparent;font-size:15px;line-height:1}
 .askf.drop textarea{border-color:var(--on);border-style:dashed}
 /* Scroll bars that show, in both themes. */
-.said,.qtext,.abox,.scroll,.askf textarea{scrollbar-width:auto;scrollbar-color:var(--thumb) var(--rail-bg)}
+.qtext,.abox,.scroll,.askf textarea{scrollbar-width:auto;scrollbar-color:var(--thumb) var(--rail-bg)}
 .panel.mini>:not(.bar){display:none}
 .panel.compact:not(.settings-open) .look.tone{display:none}
 /* Only answer content supports markup; transcripts and service errors are ordinary text. */
@@ -335,7 +335,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
           <input type="range" min="0" max="${Math.round((1 - MIN_ALPHA) * 100)}" step="1" aria-label="Transparency"><output></output></label>`}
         <label class="size" title="The text of the questions and answers, in this layout. It never shrinks; what does not fit scrolls.">Text size
           <input type="range" step="1" aria-label="Text size"><output></output></label>
-        <label class="space" title="The space between what is being said, the question, its answer, and the questions and answers of the conversation.">Spacing
+        <label class="space" title="The space between the question, its answer, and the questions and answers of the conversation.">Spacing
           <input type="range" min="${SPACING[0]}" max="${SPACING[1]}" step="1" aria-label="Spacing"><output></output></label>
         ${embedded ? "" : `<label class="sel" title="On: select and copy text. Off: drag anywhere to move the window."><input type="checkbox"> Select text</label>`}
       </div>
@@ -346,13 +346,13 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
             `<option value="${i + 1}">${i + 1} sentence${i ? "s" : ""}</option>`).join("")}</select></label>` : ""}
         ${o.layoutChoice === false ? "" : `<label title="How the questions and answers are laid out.">Layout <select class="layout" aria-label="Layout">
           <option value="2">Question and answer</option><option value="1">List, side by side</option></select></label>`}
-        <label class="autofit" title="On: the question has the room while it is said; when its answer comes, the question is one line and the answer has the rest. Dragging the line keeps it there until the next question. Off: the line stays where it is put."><input type="checkbox"> Fit question and answer automatically</label>
+        <label class="autofit" title="On: the question has the room while the other person speaks and until its answer comes; then the question is one line and the answer has the rest. Dragging the line keeps it there until the next change. Off: the line stays where it is put."><input type="checkbox"> Fit question and answer automatically</label>
         ${mode === "window" && !o.transparentWindow ? "<small>Chrome draws this window on a solid background.</small>" : ""}
       </div>
       <div class="body">
         <div class="m2">
           <div class="head"><span class="label"></span><button type="button" class="latest" hidden>Back to the latest</button></div>
-          <div class="qpane"><div class="said" hidden></div><div class="qtext"></div></div>
+          <div class="qpane"><div class="qtext"></div></div>
           <div class="hsplit" role="separator" aria-orientation="horizontal" title="Drag to share the room between the question and its answer"></div>
           <div class="abox"></div>
         </div>
@@ -763,7 +763,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
 
     // ---- the question in view and its answer; the conversation ----
     const m2 = $(".m2"), label = m2.querySelector(".head .label"), back = m2.querySelector(".latest");
-    const saidBox = m2.querySelector(".said"), qtext = m2.querySelector(".qtext"), abox = m2.querySelector(".abox");
+    const qtext = m2.querySelector(".qtext"), abox = m2.querySelector(".abox");
     const historyToggle = $(".history-toggle"), convButton = $('[data-a="conv"]');
     let reviewed = null;      // A question picked in the conversation, or null for the latest.
     let latest = null;        // The last question asked: { id, question, answer, error, done }.
@@ -795,19 +795,24 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     back.onclick = () => { reviewed = null; render2(); };
 
     // ---- the line between the question and its answer ----
-    // Fit automatically: the question has the room while it is said or waits for its answer; once the answer comes,
-    // the question is one line. New words take the room back once the answer is finished, not while it is written.
-    // Dragging the line keeps it there until the next question. As Conversation.view in windows/qa_core.py.
+    // view: "said" while the other person speaks (their words fill the question view), "question" while their
+    // question waits for its answer, "answer" once it comes (the question is then one line). New words take the
+    // question view back at once, also while an answer is written: that answer goes on in the conversation, and the
+    // next question stops it (the service device does). Fit automatically gives the question view the room for
+    // "said" and "question", the answer for "answer"; a dragged line stays until the view changes.
+    // As Conversation.view in windows/qa_core.py.
     let autoFit = true, held = false, view = "question", qSize = 40;
     const autoFitBox = $(".settings .autofit input"), qpane = $(".qpane"), hsplit = $(".hsplit");
     const answered = t => !!(t && (t.answer || t.error || t.done));
     function setView(v) { if (v !== view) held = false; view = v; }
+    // Words being recognized that are not the question already asked.
+    const fresh = () => { const now = said(); return !!now && !(latest && latest.question.includes(now)); };
     function newWords(before) {
-      const now = said();
-      if (!now || now === before || (latest && latest.question.includes(now))) return;
-      if (!latest || latest.done || latest.error) setView("question");
+      if (said() === before) return;
+      if (fresh()) setView("said");
+      else if (view === "said") setView(answered(latest) ? "answer" : "question");   // The words are gone.
     }
-    function fitState() { return !autoFit || held ? "line" : reviewed ? "answer" : view; }
+    function fitState() { return !autoFit || held ? "line" : reviewed ? "answer" : view === "said" ? "question" : view; }
     function setAutoFit(on) { autoFit = on !== false; held = false; autoFitBox.checked = autoFit; render2(); }
     function setQuestionSize(value) {
       value = Number(value);
@@ -846,24 +851,25 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       if (method !== 2) return;
       const fit = fitState();
       for (const f of ["question", "answer", "line"]) el.classList.toggle("fit-" + f, fit === f);
-      const now = reviewed ? "" : said();
+      const now = !reviewed && view === "said" ? said() : "";   // Their words, in place of the question.
       const current = reviewed || latest;
       label.textContent = reviewed ? "Earlier question" : current || now ? "Question" : "";
       back.hidden = !reviewed;
-      saidBox.hidden = !now;
-      if (now && saidBox.textContent !== now) { saidBox.textContent = now; saidBox.scrollTop = saidBox.scrollHeight; }
+      qtext.hidden = false;
+      qtext.classList.toggle("speech", !!now);
+      qtext.classList.toggle("wait", !current && !now);
+      if (now) {
+        if (qtext.textContent !== now) qtext.textContent = now;
+        qtext.scrollTop = qtext.scrollHeight;   // The newest words in view.
+      }
       if (!current) {
-        qtext.hidden = !!now;
-        qtext.classList.add("wait");
-        qtext.textContent = "Waiting for the other person to talk…";
+        if (!now) qtext.textContent = "Waiting for the other person to talk…";
         renderAnswer(abox, "");
         abox.classList.remove("live");
         answerId = null;
         return;
       }
-      qtext.hidden = false;
-      qtext.classList.remove("wait");
-      if (qtext.textContent !== current.question) qtext.textContent = current.question;
+      if (!now && qtext.textContent !== current.question) qtext.textContent = current.question;
       // While an answer comes in, it stays at its end if it was read there, as in the Windows program.
       const same = answerId === current.id;
       const atEnd = abox.scrollHeight - abox.scrollTop - abox.clientHeight < 30;
@@ -980,7 +986,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
           for (const item of ev.items || []) latest = addRow(item);
           handle({type: "partial", text: ev.partial || ""});
           held = false;
-          view = answered(latest) && !(said() && latest.done) ? "answer" : "question";
+          view = fresh() ? "said" : answered(latest) ? "answer" : "question";
           stick(true);
           break;
         }
@@ -1002,7 +1008,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
         }
           if (!draft && !partial) { partialRow?.remove(); partialRow = null; showEmpty(); break; }
           scroll.querySelector(".empty")?.remove();
-          if (!partialRow) {   // Shown in the List layout; the other shows it above the question.
+          if (!partialRow) {   // Shown in the List layout; the other shows it in the question view.
             partialRow = document.createElement("div");
             partialRow.className = "row partial";
             partialRow.innerHTML = '<div class="q"></div><div class="a"></div>';
@@ -1014,7 +1020,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
         case "answer_delta": {
           const r = rows.get(ev.id);
           if (r) {
-            if (r.turn === latest && !r.turn.answer) setView("answer");   // The answer comes: it has the room.
+            if (r.turn === latest && view === "question") setView("answer");   // The answer comes: it has the room.
             r.turn.answer += ev.delta;
             renderAnswer(r.a, r.turn.answer);
             stick(was);
@@ -1026,7 +1032,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
           break;
         case "answer_done": {
           const r = rows.get(ev.id);
-          if (r) { r.a.classList.remove("live"); r.turn.done = true; if (r.turn === latest) setView("answer"); }
+          if (r) { r.a.classList.remove("live"); r.turn.done = true; if (r.turn === latest && view === "question") setView("answer"); }
           break;
         }
         case "capture_done":   // The extension captured for the website's question box (or could not).
@@ -1044,7 +1050,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
           if (r) {
             r.turn.done = true;
             r.turn.error = ev.error || "Failed";
-            if (r.turn === latest) setView("answer");
+            if (r.turn === latest && view === "question") setView("answer");
             r.a.classList.remove("live");
             renderAnswer(r.a, r.turn.answer, r.turn.error);
           }

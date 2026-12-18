@@ -64,11 +64,12 @@ try {
   await page.setViewportSize({width: 1200, height: 720});
   assert.equal(await page.locator(".scroll").isVisible(), true);
 
-  // The face of the Windows program: what is being said above the question, Spacing, scroll bars that show, and only
-  // the buttons the page can do.
+  // The face of the Windows program: what is being said in the question view, Spacing, scroll bars that show, and
+  // only the buttons the page can do.
   await send({type: "state", items: [old, {id: 2, question: "Retry?", answer: "Yes.", done: true}], partial: "and what"});
-  assert.equal(await page.locator(".said").innerText(), "and what");
-  assert.equal(await page.locator(".qtext").innerText(), "Retry?");
+  assert.equal(await page.locator(".said").count(), 0, "no area of its own for what is being said");
+  assert.equal(await page.locator(".qtext").innerText(), "and what", "their words are in the question view");
+  assert.ok(await page.locator(".qtext").evaluate(e => e.classList.contains("speech")), "marked as being said");
   assert.equal(await answer.innerText(), "Yes.");
   const gap = () => page.locator(".row").first().evaluate(r => getComputedStyle(r).marginBottom);
   assert.equal(await gap(), "12px");
@@ -82,9 +83,9 @@ try {
   assert.equal(await page.locator(".cases .save").isVisible(), true);
   await page.getByRole("button", {name: old.question}).click();
   assert.equal(await page.locator(".head .label").innerText(), "Earlier question");
-  assert.equal(await page.locator(".said").isVisible(), false);
+  assert.equal(await page.locator(".qtext").innerText(), old.question);
   await page.getByRole("button", {name: "Back to the latest"}).click();
-  assert.equal(await page.locator(".qtext").innerText(), "Retry?");
+  assert.equal(await page.locator(".qtext").innerText(), "and what");
 
   // A window (Open window, /panel; also the pop-out and the desktop window): Hide conversation, and a divider at the
   // conversation's edge that is dragged to make it wider or narrower. Both choices go to onChange, to be remembered.
@@ -143,29 +144,43 @@ try {
   assert.equal(await windowPage.locator(".settings .layout").isVisible(), false, "no Layout choice");
   assert.equal(await windowPage.locator(".settings .theme").isVisible(), true, "Theme is still there");
 
-  // The line between the question and its answer, and Fit automatically (on unless switched off): the question has the
-  // room while it is said, then one line once its answer comes; new words take it back after the answer is finished.
+  // The line between the question and its answer, and Fit automatically (on unless switched off): the question view
+  // has the room while the other person speaks (their words fill it) and while their question waits for its answer,
+  // then it is one line once the answer comes. New words take it back at once, also while an answer is written.
   await open({});
   const fitPanel = () => windowPage.evaluate(() => ["question", "answer", "line"].find(f => window.win.el.classList.contains("fit-" + f)));
   const height = sel => windowPage.locator(sel).evaluate(e => e.getBoundingClientRect().height);
   const winSend = ev => windowPage.evaluate(ev => window.win.handle({...ev, case_id: 1}), ev);
+  const shown = () => windowPage.locator(".qtext").innerText();
+  const speech = () => windowPage.locator(".qtext").evaluate(e => e.classList.contains("speech"));
   assert.equal(await fitPanel(), "answer", "a restored, answered question: the answer has the room");
   assert.equal(await windowPage.locator(".cases .case").innerText(), "Case 1");
   await winSend({type: "partial", text: "and how do you"});
-  assert.equal(await fitPanel(), "question", "new words: the question has the room");
-  assert.ok(await height(".abox") < 2, "the answer is folded away");
+  assert.equal(await fitPanel(), "question", "they speak: the question view has the room");
+  assert.deepEqual([await shown(), await speech()], ["and how do you", true], "with their words in it");
+  assert.ok(await height(".qpane") > 300 && await height(".abox") < 2, "the answer is folded away");
+  await winSend({type: "draft", text: "and how do you"});
+  await winSend({type: "partial", text: "scale it"});
+  assert.equal(await shown(), "and how do you scale it", "between phrases the words stay");
   await winSend({type: "question", id: 7, text: "How do you scale it across regions?"});
   assert.equal(await fitPanel(), "question", "asked, its answer not here yet");
+  assert.deepEqual([await shown(), await speech()], ["How do you scale it across regions?", false], "the words became the question");
   await winSend({type: "answer_delta", id: 7, delta: "Each region keeps its own bucket."});
   assert.equal(await fitPanel(), "answer", "the answer comes");
   const line = await windowPage.locator(".qtext").evaluate(e => parseFloat(getComputedStyle(e).lineHeight));
   assert.ok(Math.abs(await height(".qtext") - line) < 2, "the question is one line");
   assert.ok(await height(".abox") > 250, "and the answer has the rest");
   await winSend({type: "partial", text: "and then what"});
-  assert.equal(await fitPanel(), "answer", "words while the answer is written do not take the room");
+  assert.equal(await fitPanel(), "question", "they speak while the answer is written: their words take the room");
+  assert.deepEqual([await shown(), await speech()], ["and then what", true]);
+  await winSend({type: "answer_delta", id: 7, delta: " Requests over the limit wait."});
   await winSend({type: "answer_done", id: 7});
+  assert.equal(await fitPanel(), "question", "the answer goes on, and ends, in the conversation");
+  assert.match(await windowPage.locator(".scroll").innerText(), /Requests over the limit wait\./);
+  await winSend({type: "partial", text: ""});
+  assert.equal(await fitPanel(), "answer", "the words are gone (the connection dropped): the latest answer again");
   await winSend({type: "partial", text: "and then what about"});
-  assert.equal(await fitPanel(), "question", "after the answer is finished, they do");
+  assert.equal(await fitPanel(), "question");
 
   // Dragging the line: it stays there until the next question, and the share is told to onChange.
   const hsplit = windowPage.locator(".hsplit"), at2 = await hsplit.boundingBox();
@@ -178,6 +193,7 @@ try {
   assert.ok(size > 25 && size < 50, "the question's share: " + size);
   await winSend({type: "partial", text: "and then what about the rest"});
   assert.equal(await fitPanel(), "line", "held where it was put");
+  assert.equal(await shown(), "and then what about the rest", "above it, their words");
   await winSend({type: "question", id: 8, text: "And the rest?"});
   assert.equal(await fitPanel(), "question", "the next question: fitted again");
 

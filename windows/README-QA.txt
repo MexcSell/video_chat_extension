@@ -71,23 +71,30 @@ The window
   0 % is solid. At 80 % the meeting shows through the text. If the window
   gets hard to find, choose Make the window solid in the tray menu.
 - Text size, Spacing and Always on top are next to it. Spacing is the
-  room between what is being said, the question and its answer, and
-  between the questions and answers of the conversation. Settings has
+  room between the question and its answer, and between the questions
+  and answers of the conversation. Settings has
   the theme (dark
   or light), the account's Answer generation and Answer length, the call
   audio and the keys. Answer generation and Answer length are the same
   settings as in the extension and the console.
-- The question being said appears in grey, the latest question under it,
-  and its answer below. Code in an answer shows as code. The answer and
+- The latest question is at the top and its answer below. While the
+  other person speaks, their words show in the question's place as they
+  are recognized, in italics with a cursor, until they become the
+  question. Code in an answer shows as code. The answer and
   the conversation always show a scroll bar; a long question shows one
   too.
 - A line divides the question from its answer. Drag it to give either
   more room. With Fit question and answer automatically (in Settings, on
-  unless switched off), the question has the room while it is said and
-  until its answer comes; then the question is one line and the answer
-  has the rest. When the other person talks again after the answer is
-  finished, the question takes the room back. A line you drag stays
-  where you put it until the next question. Switched off, the line stays
+  unless switched off), the question has the room while the other
+  person speaks and while their question waits for its answer; once the
+  answer comes, the question is one line and the answer has the rest.
+  When the other person talks again, even while an answer is still being
+  written, their words take the room back at once. The answer goes on
+  being written, and saved, in Conversation. When their words become the
+  next question, or Generate Answer or Ask asks one, the answer still
+  being written stops. It keeps what it wrote, marked "Stopped for the
+  next question", and the new answer is written. A line you drag stays
+  where you put it until the view changes. Switched off, the line stays
   where you put it.
 - The extension's overlay and windows, the website's Home page and its
   Open window look and work like this window.

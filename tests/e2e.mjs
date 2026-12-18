@@ -479,12 +479,12 @@ async function main() {
     await stopCapture();
     await clearCase();
 
-    step("Method 2 with the server's own events: what is said shows above the question, Generate Answer answers it");
+    step("Method 2 with the server's own events: what is said shows in the question view, Generate Answer answers it");
     await popup.evaluate(() => chrome.storage.local.set({ method: 2 }));
     await startCapture();
     const inPanel = (fn) => panel.waitForFunction(fn, null, { timeout: 60000, polling: 50 });
     await inPanel(() => { const p = document.querySelector("div").shadowRoot.querySelector(".panel");
-      return p.classList.contains("method2") && !p.querySelector(".said").hidden && /american/i.test(p.querySelector(".said").textContent); });
+      return p.classList.contains("method2") && p.querySelector(".qtext.speech") && /american/i.test(p.querySelector(".qtext").textContent); });
     await panel.click(".foot .gen");
     // The recording loops, so the other person "talks" again soon after: the answer must show before that.
     await inPanel(() => { const p = document.querySelector("div").shadowRoot.querySelector(".panel");

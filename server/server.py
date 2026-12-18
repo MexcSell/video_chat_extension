@@ -294,11 +294,15 @@ class Assistant:
     def session_alive(self, key):
         return self.store.one("SELECT 1 FROM sessions WHERE digest=? AND expires>?", (key, time.time()))
 
-    def cancel_answers(self, cid):
+    def cancel_answers(self, cid, reason=None):
+        """Stop the answers being written in a case. Returns their tasks. reason is the error each one ends with."""
+        stopped = []
         for tid, (case_id, task) in list(self.answers.items()):
             if case_id == cid:
                 self.answers.pop(tid)
-                task.cancel()
+                task.cancel(reason)
+                stopped.append(task)
+        return stopped
 
     def state(self, case):
         if case is None:
@@ -548,8 +552,8 @@ class Assistant:
                 async for delta in deltas:
                     db.write("UPDATE turns SET answer=answer||? WHERE id=?", (delta, tid))
                     await self.emit(user["id"], dict(event, type="answer_delta", delta=delta))
-        except asyncio.CancelledError:
-            error = "Answer interrupted"
+        except asyncio.CancelledError as stop:
+            error = (stop.args[0] if stop.args and isinstance(stop.args[0], str) else "") or "Answer interrupted"
             raise
         except Exception as exc:
             error = str(exc) or "Model request timed out"
@@ -659,6 +663,10 @@ class Assistant:
                 await self.emit(user["id"], {"type": "knowledge"}, only="console")
 
     async def submit(self, owner, cid, text, consume_draft=True, attachments=()):
+        """A new question in a case, and its answer. An answer still being written in that case is stopped first (it
+        keeps what it wrote): the next question's answer is the one wanted."""
+        if stopped := self.cancel_answers(cid, "Stopped for the next question"):
+            await asyncio.wait(stopped, timeout=5)   # Its last write and event come before the new question.
         user = self.store.one("SELECT * FROM users WHERE id=?", (owner,))
         tid = self.store.new_turn(cid, text, consume_draft)
         self.answers[tid] = (cid, asyncio.create_task(self.answer(user, cid, tid, text, attachments)))

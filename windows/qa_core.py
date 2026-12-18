@@ -152,9 +152,11 @@ class Conversation:
     """The account's latest case and settings, kept up to date from the service device's events, as the
     extension keeps them. apply() says what changed: "all", "item", "live", "listening", "settings" or None.
 
-    view is what has the room when the question and answer are fitted automatically: "question" while a
-    question is said or waits for its answer, "answer" once its answer comes (the question is then one line).
-    New words from the other person take the room back once the answer is finished, not while it is written."""
+    view is what the question view shows and what has the room when the question and answer are fitted
+    automatically: "said" while the other person speaks (their words, as they are recognized, fill the question
+    view), "question" while their question waits for its answer, "answer" once it comes (the question is then one
+    line). New words take the question view back at once, also while an answer is written: that answer goes on in
+    the conversation, and the next question stops it (the service device does). As view in the web panel."""
     def __init__(self):
         self.mode, self.sentences, self.effort, self.cps = "current", 3, "low", 12
         self.clear()
@@ -166,13 +168,20 @@ class Conversation:
     def answered(self, it):
         return bool(it and (it["answer"] or it["error"] or it["done"]))
 
-    def new_words(self, before):
-        """The other person says something new, not the question already asked."""
+    @property
+    def fresh(self):
+        """Words being recognized that are not the question already asked."""
         now, latest = self.said, self.items[-1] if self.items else None
-        if not now or now == before or (latest and now in latest["question"]):
+        return bool(now) and not (latest and now in latest["question"])
+
+    def new_words(self, before):
+        """The other person says something new: their words take the question view. Gone: back to the latest."""
+        if self.said == before:
             return
-        if not latest or latest["done"]:
-            self.view = "question"
+        if self.fresh:
+            self.view = "said"
+        elif self.view == "said":
+            self.view = "answer" if self.answered(self.items[-1] if self.items else None) else "question"
 
     @property
     def said(self):
@@ -201,7 +210,7 @@ class Conversation:
             self.draft, self.partial = ev.get("draft") or "", ev.get("partial") or ""
             self.listening = bool(ev.get("listening"))
             latest = self.items[-1] if self.items else None
-            self.view = "answer" if self.answered(latest) and not (self.said and latest["done"]) else "question"
+            self.view = "said" if self.fresh else "answer" if self.answered(latest) else "question"
             return "all"
         if kind in ("mode", "sentences", "effort", "typing_speed"):
             return changed or "settings"
@@ -228,13 +237,13 @@ class Conversation:
         it = self.item(ev.get("id"))
         latest = bool(it) and it is self.items[-1]
         if it and kind == "answer_delta":
-            if latest and not it["answer"]:
+            if latest and self.view == "question":
                 self.view = "answer"   # The answer comes: the question gives it the room.
             it["answer"] += ev.get("delta") or ""
             return "item"
         if it and kind in ("answer_done", "answer_error"):
             it["done"], it["error"] = True, ev.get("error") or ""
-            if latest:
+            if latest and self.view == "question":
                 self.view = "answer"
             return "item"
         return changed

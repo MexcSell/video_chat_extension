@@ -324,6 +324,7 @@ class App:
                       "text": tkfont.Font(family=FONT, size=size), "strong": tkfont.Font(family=FONT, size=size, weight="bold"),
                       "em": tkfont.Font(family=FONT, size=size, slant="italic"),
                       "question": tkfont.Font(family=FONT, size=size + 2, weight="bold"),
+                      "speech": tkfont.Font(family=FONT, size=size + 2, weight="bold", slant="italic"),
                       "mono": tkfont.Font(family=MONO, size=max(8, size - 2)),
                       "small": tkfont.Font(family=FONT, size=max(8, size - 3)),
                       "small_bold": tkfont.Font(family=FONT, size=max(8, size - 3), weight="bold"),
@@ -389,7 +390,7 @@ class App:
         size.pack(side="left")
         self.size_label = themed(tk.Label(look, text="", width=6, anchor="w", font=self.fonts["ui"]), bg="rail", fg="ink")
         self.size_label.pack(side="left", padx=(4, 12))
-        # The space between what is being said, the question and its answer, and between the conversation's entries.
+        # The space between the question and its answer, and between the conversation's entries.
         themed(tk.Label(look, text="Spacing", font=self.fonts["ui"]), bg="rail", fg="muted").pack(side="left", padx=(0, 6))
         spacing = slider(look, SPACING[0], SPACING[1], self.set_spacing, 100)
         spacing.pack(side="left")
@@ -452,14 +453,12 @@ class App:
         self.head_label.pack(side="left")
         self.latest_button = button(self.head, "Back to the latest", self.show_latest)
         # The question above a line, its answer below it. Dragging the line shares the room between them; with Fit
-        # automatically, the question has the room while it is said and the answer once it comes (fit_qa).
+        # automatically, the question has the room while the other person speaks (their words fill it) and while it
+        # waits for its answer, and the answer once it comes (fit_qa).
         self.qa = themed(tk.PanedWindow(self.main, orient="vertical", sashwidth=5, bd=0, sashcursor="sb_v_double_arrow"),
                          bg="edge")
         self.qa.pack(fill="both", expand=True)
         self.qpane = themed(tk.Frame(self.qa), bg="bg")
-        self.said = self.text_box(self.qpane, height=2, roles={"bg": "bg", "fg": "muted"})
-        self.said.configure(font=self.fonts["em"], padx=14)
-        self.said.bind("<Configure>", lambda _: self.fit_said())  # Its lines are counted once it has its width.
         # The question, the answer and the conversation each show their scroll bar. The question's shows when it is
         # longer than its room.
         self.question_frame = themed(tk.Frame(self.qpane), bg="bg")
@@ -598,7 +597,8 @@ class App:
                             lightcolor=t["thumb"], darkcolor=t["thumb"], gripcount=0, arrowsize=12, width=12)
             style.map(name, background=[("active", t["muted"]), ("pressed", t["muted"])],
                       lightcolor=[("active", t["muted"])], darkcolor=[("active", t["muted"])])
-        for box in (self.answer, self.history, self.question, self.said):
+        self.question.tag_configure("speech", font=self.fonts["speech"])  # Their words, as they are recognized.
+        for box in (self.answer, self.history, self.question):
             box.tag_configure("strong", font=self.fonts["strong"] if box is self.answer else self.fonts["small_bold"],
                               foreground=t["accent"])
             box.tag_configure("em", font=self.fonts["em"])
@@ -715,7 +715,7 @@ class App:
             return
         self.settings["text_size"] = size
         self.size_label.configure(text=f"{size} pt")
-        for name, delta in (("text", 0), ("strong", 0), ("em", 0), ("question", 2), ("mono", -2), ("small", -3),
+        for name, delta in (("text", 0), ("strong", 0), ("em", 0), ("question", 2), ("speech", 2), ("mono", -2), ("small", -3),
                             ("small_bold", -3), ("small_mono", -5)):
             self.fonts[name].configure(size=max(7, size + delta))
         if hasattr(self, "qa"):
@@ -734,13 +734,11 @@ class App:
         self._spacing_timer = self.root.after(600, self.save)
 
     def apply_spacing(self):
-        """Spacing, in pixels: below what is being said (half), below the question, above each question of the
-        conversation, and between each of those questions and its answer (half)."""
+        """Spacing, in pixels: below the question, above each question of the conversation, and between each of those
+        questions and its answer (half)."""
         if not hasattr(self, "history"):
             return
         spacing = self.settings["spacing"]
-        if self.said.winfo_manager():
-            self.said.pack_configure(pady=(0, spacing // 2))
         self.question_frame.pack_configure(pady=(0, spacing))
         self.history.tag_configure("q", spacing1=spacing, spacing3=spacing // 2)
         self.fit_qa()  # One line of question includes the space under it.
@@ -939,35 +937,36 @@ class App:
         return self.conv.item(self.reviewed) if self.reviewed else (self.conv.items[-1] if self.conv.items else None)
 
     def draw_main(self):
-        said, item = self.conv.said, self.shown_item()
-        self.head_label.configure(text="Earlier question" if self.reviewed else "Question" if item else "")
+        item = self.shown_item()
+        # The other person's words, as they are recognized, fill the question view until they become the question.
+        speech = self.conv.said if self.conv.view == "said" and not self.reviewed else ""
+        self.head_label.configure(text="Earlier question" if self.reviewed else "Question" if item or speech else "")
         if self.reviewed:
             self.latest_button.pack(side="right")
         else:
             self.latest_button.pack_forget()
-        # What the other person is saying now, as it is recognized, above the question it may become.
-        # With the answer in the room, the question is one line and what is said waits for its turn.
-        if said and not self.reviewed and self.fit_state() != "answer":
-            self.fill(self.said, [(said, None)])
-            if not self.said.winfo_ismapped():
-                self.said.pack(fill="x", before=self.question_frame, pady=(0, self.settings["spacing"] // 2))
-            self.fit_said()
-        else:
-            self.said.pack_forget()
         self.fit_qa()
-        if not item:
-            self.fill(self.question, [("Waiting for the other person to talk…" if not said else "", "muted")])
+        if speech:
+            self.fill(self.question, [(speech, "speech"), (" ▍", "muted")])
+            self.question.see("end")  # The newest words in view.
+        elif item:
+            self.fill(self.question, [(item["question"], None)])
+        else:
+            self.fill(self.question, [("Waiting for the other person to talk…", "muted")])
+        if item:
+            self.render_answer(self.answer, item)
+        else:
             self.fill(self.answer, [])
-            return
-        self.fill(self.question, [(item["question"], None)])
-        self.render_answer(self.answer, item)
 
     def fit_state(self):
-        """What has the room: "question", "answer", or "line" where the line was put (Fit automatically off, or the
-        line dragged since the last question)."""
+        """What has the room: "question" (their words as they speak, or their question while it waits for its
+        answer), "answer", or "line" where the line was put (Fit automatically off, or the line dragged since the
+        view last changed). As fitState in the web panel."""
         if not self.settings["auto_fit"] or self.held:
             return "line"
-        return "answer" if self.reviewed else self.conv.view
+        if self.reviewed:
+            return "answer"
+        return "question" if self.conv.view == "said" else self.conv.view
 
     def fit_qa(self):
         """Put the line between the question and its answer where fit_state says."""
@@ -1003,12 +1002,6 @@ class App:
         self.held = False
         self.save()
         self.draw_main()
-
-    def fit_said(self):
-        """What is being said: one line, or two when it wraps, with its newest words in view."""
-        if self.said.winfo_width() > 1:
-            self.said.configure(height=max(1, min(2, display_lines(self.said))))
-        self.said.see("end")
 
     def fill(self, box, spans):
         box.configure(state="normal")

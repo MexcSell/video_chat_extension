@@ -2766,6 +2766,40 @@ print(json.dumps({"type":"turn.completed"}))
         [turn] = (await self.call("GET", f"/api/cases/{case}", self.admin))["items"]
         self.assertEqual((turn["answer"], turn["done"], turn["error"]), ("Fast.", 1, ""))
 
+    async def test_a_new_question_stops_the_answer_being_written(self):
+        """Another answer asked for while one is written (a new question, Generate Answer or Ask) stops the first:
+        what it wrote so far is kept, marked as stopped, and the new answer is written. Other cases go on."""
+        app = self.service[APP]
+        started = asyncio.Event()
+
+        async def model_stream(user, model, messages, notes=False):
+            asked = messages[-1]["content"]
+            yield "Half an ans" if asked == "Slow?" else "Answer to " + asked
+            started.set()
+            if asked in ("Slow?", "Elsewhere?"):
+                await asyncio.sleep(60)
+            yield "."
+
+        with patch.object(app, "model_stream", model_stream):
+            other = (await self.call("POST", "/api/ask", self.admin, {"text": "Elsewhere?"}))["case_id"]
+            await asyncio.wait_for(started.wait(), 2)
+            case = (await self.call("POST", "/api/cases", self.admin, {}))["case_id"]
+            started.clear()
+            await self.call("POST", "/api/ask", self.admin, {"text": "Slow?", "case_id": case})
+            await asyncio.wait_for(started.wait(), 2)
+            await self.call("POST", "/api/ask", self.admin, {"text": "Next?", "case_id": case})
+            for _ in range(100):
+                items = (await self.call("GET", f"/api/cases/{case}", self.admin))["items"]
+                if items[-1]["done"]:
+                    break
+                await asyncio.sleep(0.02)
+            first, second = items
+            self.assertEqual((first["answer"], first["done"], first["error"]),
+                             ("Half an ans", 1, "Stopped for the next question"))
+            self.assertEqual((second["answer"], second["error"]), ("Answer to Next?.", ""))
+            self.assertEqual([cid for cid, _ in app.answers.values()], [other], "the other case's answer goes on")
+            app.cancel_answers(other)
+
     def test_code_is_told_from_speech(self):
         for code in ["def add(a, b):\n    return a + b", "for (let i = 0; i < n; i++) {\n  sum += i;\n}", "x = 5",
                      'print("hi")', "SELECT id, name FROM users WHERE id = 1;", "const f = (a) => a * 2;",
