@@ -6,6 +6,7 @@
   "minimum_chrome_version": "116",
   "permissions": [
     "tabCapture",
+    "desktopCapture",
     "offscreen",
     "storage",
     "scripting",

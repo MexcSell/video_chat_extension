@@ -23,15 +23,15 @@ import traceback
 from tkinter import filedialog, messagebox, ttk
 
 import qa_core as core
-from qa_core import MAX_SENTENCES, MIN_OPACITY, MODES, SPACING
+from qa_core import MAX_FILES, MAX_SENTENCES, MIN_OPACITY, MODES, SIGN, SPACING
 from voice_core import APP_DIR, ServiceClient, ServiceError, typing_delays
 from win_input import INPUT, INPUT_KEYBOARD, IS_WINDOWS, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, \
     MOD_SHIFT, Typer, TypingError, _INPUTUNION
 
 try:
-    from PIL import Image, ImageDraw
+    from PIL import Image, ImageDraw, ImageTk
 except ImportError:
-    Image = ImageDraw = None
+    Image = ImageDraw = ImageTk = None
 try:
     import pystray
 except Exception:  # Without it (or Pillow) the window minimizes to the taskbar instead of the tray.
@@ -257,6 +257,8 @@ class App:
         self.typing = None            # The stop flag of the Typing run in progress.
         self.last_window = None       # The last window of another app that had the focus: Typing types there.
         self.audio_level, self.dirty, self.hidden_told = 0.0, set(), False
+        self.files = []               # The files in the question box: {id, kind, name, uploading, thumb}.
+        self.recording = None         # Capture-Audio or Capture-Video running: {kind, rec, timer}.
         self.keyboard = Keyboard() if IS_WINDOWS else None
         self.keys = GlobalKeys(self.post)
         self.theme = THEMES.get(self.settings["theme"], THEMES["dark"])
@@ -489,14 +491,20 @@ class App:
 
         # The question box and its buttons.
         self.foot = themed(tk.Frame(r, padx=8, pady=6), bg="rail")
-        self.ask_box = themed(tk.Text(self.foot, height=2, wrap="word", undo=True, relief="flat", bd=0, padx=8, pady=6,
+        column = themed(tk.Frame(self.foot), bg="rail")  # The files in the question above the box, the box below.
+        self.chips = themed(tk.Frame(column, height=1), bg="rail")
+        self.chips.bind("<Configure>", lambda e: e.width != getattr(self, "chips_width", 0) and (
+            setattr(self, "chips_width", e.width), self.flow_files()))
+        self.ask_box = themed(tk.Text(column, height=2, wrap="word", undo=True, relief="flat", bd=0, padx=8, pady=6,
                                       font=self.fonts["ui"], highlightthickness=1),
                               bg="entry", fg="ink", insertbackground="ink", highlightbackground="edge",
                               highlightcolor="on")
         buttons = themed(tk.Frame(self.foot), bg="rail")
         buttons.pack(side="right", padx=(8, 0), anchor="n")  # Packed first: the box gives way, never the buttons.
-        self.ask_box.pack(side="left", fill="both", expand=True)
+        column.pack(side="left", fill="both", expand=True)
+        self.ask_box.pack(side="bottom", fill="both", expand=True)
         self.ask_box.bind("<Return>", self.enter)
+        self.ask_box.bind("<<Paste>>", self.paste)
         self.ask_box.bind("<<Modified>>", self.grow)
         self.ask_button = button(buttons, "Ask", self.ask)
         self.typing_button = button(buttons, "Typing", self.type_now)
@@ -504,6 +512,12 @@ class App:
         self.generate_button = button(buttons, "Generate Answer", self.generate)
         for index, b in enumerate((self.ask_button, self.typing_button, self.insert_button, self.generate_button)):
             b.grid(row=0, column=index, padx=2, pady=1, sticky="ew")
+        # Files in the question: one from this computer, or a capture of this computer's screen or sound.
+        self.add_button = button(buttons, "Add file", self.add_file)
+        self.capture_buttons = {kind: button(buttons, "Capture-" + kind.capitalize(), lambda k=kind: self.capture_file(k))
+                                for kind in ("image", "audio", "video")}
+        for index, b in enumerate((self.add_button, *self.capture_buttons.values())):
+            b.grid(row=1, column=index, padx=2, pady=1, sticky="ew")
         self.msg = themed(tk.Label(r, text="", anchor="w", padx=10, font=self.fonts["ui"], wraplength=860, justify="left"),
                           bg="rail", fg="muted")
 
@@ -603,6 +617,8 @@ class App:
             box.tag_configure("muted", foreground=t["muted"])
             box.tag_raise("sel")
         self.apply_spacing()
+        self.draw_files()
+        self.show_captures()
         self.history_button.configure(text="Show conversation" if self.settings["hide_conversation"] else "Hide conversation")
         self.dirty.add("all")
 
@@ -839,6 +855,9 @@ class App:
         self.show_sign_in("Your session ended. Sign in again.")
 
     def end_session(self):
+        self.drop_recording()
+        self.files.clear()
+        self.draw_files()
         if self.events:
             self.events.stop()
             self.events = None
@@ -859,6 +878,7 @@ class App:
 
     def quit(self):
         self.remember_geometry()
+        self.drop_recording()
         self.stop_support()
         if self.events:
             self.events.stop()
@@ -1123,14 +1143,20 @@ class App:
 
     def ask(self):
         text = self.box_text().strip()
-        if not text:
+        if any(f["uploading"] for f in self.files):
+            return self.message("Wait until the files are in the question.", True)
+        if not text and not self.files:
             return self.message("Type a question first.", True)
-        data = {"text": text, **({"case_id": self.conv.case_id} if self.conv.case_id is not None else {})}
+        sent = list(self.files)
+        data = {"text": text, **({"case_id": self.conv.case_id} if self.conv.case_id is not None else {}),
+                **({"attachments": [f["id"] for f in sent]} if sent else {})}
         self.ask_button.configure(state="disabled")
 
         def done(_):
             self.ask_button.configure(state="normal")
             self.clear_box()
+            self.files = [f for f in self.files if f not in sent]  # Asked: they went with the question.
+            self.draw_files()
             self.message("")
 
         def fail(err):
@@ -1195,6 +1221,275 @@ class App:
             return
         if messagebox.askyesno("Delete case", "Delete this case and its questions and answers?", parent=self.root):
             self.work(lambda: self.client.json("DELETE", f"/api/cases/{case_id}"), lambda _: self.message("Deleted."))
+
+    # -- files in the question box: added, pasted or captured; × takes one out --
+    def draw_files(self):
+        """The files in the question, above the box: a small picture or a sign, the name, and ×."""
+        if not hasattr(self, "chips"):
+            return
+        for widget in self.chips.winfo_children():
+            widget.destroy()
+        t = self.theme
+        for item in self.files:
+            chip = tk.Frame(self.chips, bg=t["code"], padx=4, pady=2)
+            if item.get("thumb") is not None:
+                tk.Label(chip, image=item["thumb"], bg=t["code"], bd=0).pack(side="left", padx=(0, 4))
+            else:
+                tk.Label(chip, text=SIGN[item["kind"]], bg=t["code"], fg=t["accent"], font=self.fonts["bold"]).pack(side="left")
+            name = item["name"] if len(item["name"]) <= 28 else item["name"][:12] + "…" + item["name"][-14:]
+            tk.Label(chip, text=name + (" · uploading…" if item["uploading"] else ""), bg=t["code"],
+                     fg=t["muted"] if item["uploading"] else t["ink"], font=self.fonts["ui"]).pack(side="left")
+            tk.Button(chip, text="×", command=lambda i=item: self.drop_file(i), relief="flat", bd=0, padx=4, pady=0,
+                      highlightthickness=0, cursor="hand2", font=self.fonts["bold"], bg=t["code"], fg=t["muted"],
+                      activebackground=t["active"], activeforeground=t["ink"]).pack(side="left", padx=(4, 0))
+        if self.files and not self.chips.winfo_ismapped():
+            self.chips.pack(side="top", fill="x")
+        elif not self.files and self.chips.winfo_ismapped():
+            self.chips.pack_forget()
+        self.flow_files()
+
+    def flow_files(self, _event=None):
+        """The files in rows as wide as the box: a file that does not fit on a row starts the next."""
+        chips = self.chips.winfo_children()
+        if not chips:
+            return
+        self.chips.update_idletasks()
+        width = self.chips.winfo_width() if self.chips.winfo_width() > 1 else self.ask_box.winfo_width()
+        x = y = row = 0
+        for chip in chips:
+            w, h = chip.winfo_reqwidth(), chip.winfo_reqheight()
+            if x and x + w > width:
+                x, y, row = 0, y + row + 4, 0
+            chip.place(x=x, y=y)
+            x, row = x + w + 6, max(row, h)
+        if self.chips.winfo_reqheight() != y + row + 4:
+            self.chips.configure(height=y + row + 4)
+
+    def drop_file(self, item):
+        """× on a file: out of the question, and the service device lets it go."""
+        if item in self.files:
+            self.files.remove(item)
+            self.draw_files()
+        if item.get("id"):
+            attachment = item["id"]
+            self.work(lambda: core.detach(self.client, attachment), fail=lambda _: None)
+
+    def room_for_files(self, count=1):
+        if len(self.files) + count > MAX_FILES:
+            self.message(f"A question carries at most {MAX_FILES} files.", True)
+            return False
+        return True
+
+    def thumbnail(self, image):
+        if ImageTk is None or image is None:
+            return None
+        try:
+            image = image.convert("RGB")
+            image.thumbnail((48, 32))
+            return ImageTk.PhotoImage(image, master=self.root)
+        except Exception:
+            return None
+
+    def add_data(self, name, data, mime, kind, image=None):
+        """Put a file in the question: it shows at once, and Ask waits until the service device has it."""
+        if not self.room_for_files():
+            return
+        item = {"id": None, "kind": kind, "name": name, "uploading": True, "thumb": self.thumbnail(image)}
+        self.files.append(item)
+        self.draw_files()
+        client = self.client
+
+        def done(found):
+            if item not in self.files:  # Taken out while it uploaded.
+                return self.work(lambda: core.detach(client, found["id"]), fail=lambda _: None)
+            item.update(id=found["id"], kind=found.get("kind") or kind, uploading=False)
+            self.draw_files()
+
+        def fail(err):
+            if item in self.files:
+                self.files.remove(item)
+                self.draw_files()
+            self.message(f"{name}: {err}", True)
+        self.work(lambda: core.upload(client, name, data, mime), done, fail)
+
+    def add_paths(self, paths):
+        for path in paths:
+            name = os.path.basename(path)
+            found = core.file_type(name)
+            if not found:
+                self.message(f"{name}: only pictures (PNG, JPEG, GIF, WebP), recordings and videos.", True)
+                continue
+            if not self.room_for_files():
+                break
+            try:
+                if os.path.getsize(path) > 100 * 1024 * 1024:
+                    self.message(f"{name} is larger than 100 MB.", True)
+                    continue
+                with open(path, "rb") as f:
+                    data = f.read()
+            except OSError as err:
+                self.message(f"{name}: {err.strerror or err}", True)
+                continue
+            image = None
+            if found[0] == "image" and Image is not None:
+                try:
+                    import io
+                    image = Image.open(io.BytesIO(data))
+                except Exception:
+                    image = None
+            self.add_data(name, data, found[1], found[0], image)
+
+    def add_file(self):
+        if not self.signed_in or not self.room_for_files():
+            return
+        kinds = " ".join(f"*{ext}" for ext in (*core.IMAGE_TYPES, *core.AUDIO_TYPES, *core.VIDEO_TYPES))
+        paths = filedialog.askopenfilenames(parent=self.root, title="Add pictures, recordings or videos to the question",
+                                            filetypes=[("Pictures, recordings and videos", kinds), ("All files", "*.*")])
+        self.add_paths(list(paths or []))
+
+    def paste(self, _event):
+        """Ctrl+V with a picture or files copied: they go in the question. Text pastes as text."""
+        if Image is None or not self.signed_in:
+            return None
+        try:
+            from PIL import ImageGrab
+            copied = ImageGrab.grabclipboard()
+        except Exception:
+            return None
+        if isinstance(copied, list) and copied:
+            self.add_paths([p for p in copied if isinstance(p, str)])
+            return "break"
+        if copied is not None and hasattr(copied, "save"):
+            import io
+            out = io.BytesIO()
+            copied.save(out, "PNG")
+            data, name, mime = out.getvalue(), f"pasted-{core.stamp()}.png", "image/png"
+            if len(data) > 4 * 1024 * 1024:  # A big screenshot: a JPEG keeps it under the 5 MB a picture may have.
+                data, name, mime = core.jpeg(copied), name[:-4] + ".jpg", "image/jpeg"
+            self.add_data(name, data, mime, "image", copied)
+            return "break"
+        return None
+
+    # Capture: a picture of this computer's screen at once; a recording of its sound or its screen from the first
+    # press to the second (CAPTURE_LONGEST seconds at most). The button shows Stop and the time while it records.
+    def capture_file(self, kind):
+        if not self.signed_in:
+            return
+        if self.recording:
+            if self.recording["kind"] == kind:
+                self.stop_recording()
+            return
+        if not self.room_for_files():
+            return
+        if kind == "image":
+            return self.capture_image()
+        problem = self.capture_problem(kind)
+        if problem:
+            return self.message(problem, True)
+        holder = {}
+        try:
+            holder["rec"] = core.Recording(kind, self.settings["speaker"],
+                                           on_end=lambda error: self.post(self.recording_ended, holder["rec"], error))
+        except Exception as err:
+            return self.message(f"Cannot start the recording: {err}", True)
+        self.recording = {"kind": kind, "rec": holder["rec"], "timer": None}
+        self.tick_recording()
+        self.message(f"Recording {'the sound' if kind == 'audio' else 'the screen and the sound'}… "
+                     "Press Stop to put it in the question (2 minutes at most).")
+
+    @staticmethod
+    def capture_problem(kind):
+        """Why a recording cannot run on this computer, or ""."""
+        import importlib.util
+        if not IS_WINDOWS:
+            return "Capture-Audio and Capture-Video record this computer's speakers, which works on Windows only."
+        missing = [name for module, name in (("soundcard", "soundcard"), ("av", "PyAV"), ("PIL", "Pillow"))
+                   if (kind == "video" or module == "soundcard") and not importlib.util.find_spec(module)]
+        return f"Capture-{kind.capitalize()} needs {' and '.join(missing)}. Run install-qa.bat again." if missing else ""
+
+    def capture_image(self):
+        """A picture of every screen. This window steps out of the picture for a moment, then comes back."""
+        if Image is None:
+            return self.message("Capture-Image needs Pillow. Run install-qa.bat again.", True)
+        button = self.capture_buttons["image"]
+        button.configure(state="disabled")
+        self.message("Capturing the screen…")
+        shown = self.root.winfo_viewable()
+        if shown:
+            self.root.attributes("-alpha", 0.0)
+
+        def back():
+            button.configure(state="normal")
+            self.root.attributes("-alpha", self.settings["opacity"])
+
+        def grab():
+            image = core.grab_screen()
+            return image, core.jpeg(image)
+
+        def done(result):
+            back()
+            self.message("")
+            image, data = result
+            self.add_data(f"screen-{core.stamp()}.jpg", data, "image/jpeg", "image", image)
+
+        def fail(err):
+            back()
+            self.message(f"Cannot capture the screen: {err}", True)
+        self.root.after(250 if shown else 0, lambda: self.work(grab, done, fail))  # Windows redraws without it first.
+
+    def tick_recording(self):
+        recording = self.recording
+        if not recording:
+            return
+        self.show_captures()
+        recording["timer"] = self.root.after(500, self.tick_recording)
+
+    def show_captures(self):
+        if not hasattr(self, "capture_buttons"):
+            return
+        t = self.theme
+        for kind, b in self.capture_buttons.items():
+            on = bool(self.recording) and self.recording["kind"] == kind
+            if on:
+                s = int(self.recording["rec"].seconds())
+                b.configure(text=f"Stop · {s // 60}:{s % 60:02d}", bg=t["live"], fg="#ffffff", activebackground=t["live"])
+            else:
+                b.configure(text="Capture-" + kind.capitalize(), bg=t["button"], fg=t["ink"], activebackground=t["active"],
+                            state="disabled" if self.recording else "normal")
+
+    def stop_recording(self, error=""):
+        """Stop: the recording goes in the question. error: why it stopped by itself, told once it is saved."""
+        recording, self.recording = self.recording, None
+        if not recording:
+            return
+        if recording["timer"]:
+            self.root.after_cancel(recording["timer"])
+        self.show_captures()
+        rec = recording["rec"]
+        self.message("Saving the recording…")
+
+        def done(result):
+            name, data, mime = result
+            self.message(error, bool(error))
+            self.add_data(name, data, mime, recording["kind"])
+
+        def fail(err):
+            self.message(str(err), True)
+        self.work(rec.finish, done, fail)
+
+    def recording_ended(self, rec, error):
+        """The recording stopped by itself: the time was up, or the sound or the screen failed."""
+        if self.recording and self.recording["rec"] is rec:
+            self.stop_recording(error)
+
+    def drop_recording(self):
+        """Signing out or quitting: a recording in progress stops and is let go."""
+        recording, self.recording = self.recording, None
+        if recording:
+            if recording["timer"]:
+                self.root.after_cancel(recording["timer"])
+            recording["rec"].stop()
+            self.show_captures()
 
     # -- Typing: the question box's text, typed like a person into the app last used --
     def watch_focus(self):

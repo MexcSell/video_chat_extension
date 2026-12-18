@@ -5,6 +5,7 @@ password in VCA_TEST_PASSWORD, whose speech and model are fakes (it loads speech
 at VCA_TEST_LLM). It signs in, follows events, asks, inserts, and runs Start support (no password) with audio.
 """
 import importlib.abc
+import importlib.util
 import importlib.machinery
 import json
 import os
@@ -218,6 +219,111 @@ class SpeakerSound(unittest.TestCase):
             capture.stop()
         self.assertEqual(errors, [])
         self.assertEqual(len(block), qa_core.BLOCK * 2)
+
+
+class FakeSound:
+    """The speakers' sound for a recording: a 220 Hz tone in 100 ms blocks, in real time, until stopped."""
+    def __init__(self, on_block, on_error, fail_after=None):
+        self.on_block, self.running = on_block, threading.Event()
+        self.running.set()
+
+        def play():
+            tone = (np.sin(np.arange(qa_core.BLOCK) / 16000 * 2 * np.pi * 220) * 0.3 * 32767).astype("<i2").tobytes()
+            sent = 0
+            while self.running.is_set():
+                if fail_after is not None and sent >= fail_after:
+                    return on_error("Cannot capture the speakers' sound: unplugged")
+                on_block(tone)
+                sent += 1
+                time.sleep(0.1)
+        threading.Thread(target=play, daemon=True).start()
+
+    def stop(self):
+        self.running.clear()
+
+
+@unittest.skipUnless(importlib.util.find_spec("PIL"), "needs Pillow")
+class Files(unittest.TestCase):
+    """Files in the question: their types, the upload form, a picture of the screen, and the recordings."""
+    def test_file_types(self):
+        self.assertEqual(qa_core.file_type("C:/x/Photo.JPG"), ("image", "image/jpeg"))
+        self.assertEqual(qa_core.file_type("call.m4a"), ("audio", "audio/mp4"))
+        self.assertEqual(qa_core.file_type("clip.webm"), ("video", "video/webm"))
+        self.assertIsNone(qa_core.file_type("notes.txt"))
+        self.assertIsNone(qa_core.file_type("image.bmp"))
+
+    def test_upload_is_one_file_in_a_form(self):
+        client = ServiceClient("http://service.test", "t")
+        sent = {}
+
+        def request(method, path, data=None, content_type="", timeout=0):
+            sent.update(method=method, path=path, data=data, content_type=content_type)
+            return json.dumps({"ok": True, "id": "a1", "kind": "image", "name": "a.png", "size": 3}).encode(), ""
+        with patch.object(client, "request", request):
+            found = qa_core.upload(client, 'a"b.png', b"PNG", "image/png")
+        self.assertEqual(found["id"], "a1")
+        self.assertEqual((sent["method"], sent["path"]), ("POST", "/api/attachments"))
+        boundary = sent["content_type"].split("boundary=")[1]
+        self.assertTrue(sent["content_type"].startswith("multipart/form-data; "))
+        self.assertIn(b'name="file"; filename="a_b.png"\r\nContent-Type: image/png\r\n\r\nPNG\r\n--' +
+                      boundary.encode() + b"--\r\n", sent["data"])
+
+    def test_a_picture_of_the_screen_is_a_jpeg_at_most_1920_wide(self):
+        from PIL import Image
+        import io
+        data = qa_core.jpeg(Image.new("RGBA", (3840, 1080), (10, 120, 200, 255)))
+        picture = Image.open(io.BytesIO(data))
+        self.assertEqual((picture.format, picture.size), ("JPEG", (1920, 540)))
+
+    def test_capture_audio_records_the_speakers_as_wav(self):
+        import io
+        import wave
+        recording = qa_core.Recording("audio", sound=lambda on_block, on_error: FakeSound(on_block, on_error))
+        time.sleep(0.6)
+        name, data, mime = recording.finish()
+        self.assertRegex(name, r"^sound-\d{4}-\d\d-\d\d-\d{6}\.wav$")
+        self.assertEqual(mime, "audio/wav")
+        with wave.open(io.BytesIO(data)) as w:
+            self.assertEqual((w.getnchannels(), w.getsampwidth(), w.getframerate()), (1, 2, 16000))
+            self.assertGreaterEqual(w.getnframes(), 4 * qa_core.BLOCK)
+
+    def test_a_recording_stops_by_itself_after_its_longest_time(self):
+        ended = queue.Queue()
+        recording = qa_core.Recording("audio", on_end=ended.put, longest=0.5,
+                                      sound=lambda on_block, on_error: FakeSound(on_block, on_error))
+        self.assertEqual(ended.get(timeout=5), "")
+        self.assertEqual(recording.finish()[2], "audio/wav")
+
+    def test_lost_sound_ends_the_recording_and_says_why(self):
+        ended = queue.Queue()
+        recording = qa_core.Recording("audio", on_end=ended.put,
+                                      sound=lambda on_block, on_error: FakeSound(on_block, on_error, fail_after=3))
+        self.assertIn("unplugged", ended.get(timeout=5))
+        self.assertEqual(recording.finish()[2], "audio/wav")  # What was heard until then is kept.
+
+    @unittest.skipUnless(importlib.util.find_spec("av"), "needs PyAV")
+    def test_capture_video_records_the_screen_and_the_sound_as_mp4(self):
+        import io
+        import av
+        from PIL import Image
+        shots = iter(range(10 ** 6))
+
+        def grab():  # A screen wider than VIDEO_WIDTH whose colour changes with each picture.
+            n = next(shots)
+            return Image.new("RGB", (2561, 1441), (n * 40 % 256, 80, 160))
+        recording = qa_core.Recording("video", grab=grab, sound=lambda on_block, on_error: FakeSound(on_block, on_error))
+        time.sleep(1.5)
+        name, data, mime = recording.finish()
+        self.assertRegex(name, r"^screen-\d{4}-\d\d-\d\d-\d{6}\.mp4$")
+        self.assertEqual(mime, "video/mp4")
+        with av.open(io.BytesIO(data)) as container:
+            video, audio = container.streams.video[0], container.streams.audio[0]
+            self.assertEqual((video.codec_context.width, video.codec_context.height), (1280, 720))
+            self.assertEqual((audio.codec_context.name, audio.codec_context.sample_rate), ("aac", 16000))
+            seconds = container.duration / av.time_base
+            frames = sum(1 for _ in container.decode(video=0))
+        self.assertGreaterEqual(frames, 6)
+        self.assertGreater(seconds, 1.0)
 
 
 @unittest.skipUnless(os.getenv("VCA_TEST_SERVICE"), "set VCA_TEST_SERVICE to test against a service device")

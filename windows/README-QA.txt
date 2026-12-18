@@ -14,8 +14,10 @@ Install and start
 -----------------
 1. Install Python 3.10 to 3.13 from python.org. Keep "tcl/tk and IDLE"
    selected.
-2. Run install-qa.bat. It installs what install.bat installs, and the
-   packages in requirements-qa.txt.
+2. Run install-qa.bat. It installs what install.bat installs, the
+   packages in requirements-qa.txt, and PyAV for Capture-Video. If PyAV
+   does not install, the rest still works; run install-qa.bat again later.
+   A copy installed before Capture-Video needs install-qa.bat once more.
 3. Run start-qa.bat. If something is missing, it runs install-qa.bat
    first.
 
@@ -101,6 +103,23 @@ The window
   Esc stops it.
   Generate Answer answers what has been said so far. It shows in Manual,
   or while something waits for an answer.
+- Pictures, recordings and videos can go in the question with its text.
+  Each shows above the box with a small picture or a sign and its name;
+  × takes it out again. A question carries up to 10 files. Ask waits
+  until they are uploaded, and a question can be files alone. The model
+  sees the pictures; a recording reaches it as what was said in it, and a
+  video as what was said and four still pictures of it.
+  Add file picks pictures (PNG, JPEG, GIF, WebP), recordings or videos on
+  this computer, several at once. Ctrl+V in the box pastes a copied
+  picture or copied files.
+  Capture-Image puts a picture of every screen of this computer in the
+  question. The window steps out of the picture for a moment.
+  Capture-Audio records what this computer's speakers play, the meeting
+  included, never the microphone. Capture-Video records every screen and
+  that sound. Press it to start; it shows Stop and the time while it
+  records. Press Stop to put the recording in the question. A recording
+  stops by itself after 2 minutes. It runs beside Start support and does
+  not change what support sends.
 - The case bar, under the top bar, names the open case and has Save as
   text, New and Delete case. They work as in the console. Delete case is
   on the right, apart from the others, and asks first.
@@ -116,8 +135,10 @@ Known limits
 ------------
 - A window that runs as administrator accepts typing only when this
   program also runs as administrator.
+- Files cannot be dragged into the box. Use Add file or Ctrl+V.
 - Sound that the meeting app sends straight to a device other than the
-  chosen speakers is not heard. Choose that device under Call audio from.
+  chosen speakers is not heard, by support or by Capture-Audio and
+  Capture-Video. Choose that device under Call audio from.
 - The console's Windows download is the Python source of this folder.
   After build.bat, it serves the built translator instead, which does not
   include Questions & answers.

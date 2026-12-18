@@ -75,6 +75,16 @@ async function init() {
   if (st.signedIn) await manualFirst();
   describe();
   render();
+  settle();
+}
+// A status asked for above can be older than an ext-status event that arrived meanwhile ("connected"), and was
+// rendered over it. While signed in and not connected, ask again each second until the events socket is open.
+async function settle() {
+  while (st.signedIn && !st.connected && !st.capturing) {
+    await new Promise(resolve => setTimeout(resolve, 1000));
+    try { st = await cmd({ type: "status" }) || st; } catch { return; }
+    render();
+  }
 }
 
 $("disconnect").onclick = async () => {

@@ -180,6 +180,12 @@ async function backgroundCommand(msg, sender = {}) {
       return { ok: true };
     }
     case "popout": await openPopout(); return { ok: true };
+    case "capture-window": {   // Capture-…: a small window asks Chrome which screen to share, and captures it.
+      if (sender.url !== chrome.runtime.getURL("offscreen.html")) return { error: "Not allowed" };
+      const query = new URLSearchParams({ run: String(msg.run || ""), kind: String(msg.kind || "") });
+      await chrome.windows.create({ url: chrome.runtime.getURL("capture.html?" + query), type: "popup", width: 440, height: 200, focused: true });
+      return { ok: true };
+    }
     case "typing-target":
       if (sender.tab) {
         const frames = await session.get("typingFrames") || {};

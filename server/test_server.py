@@ -1746,6 +1746,125 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
         for ws in (old, ext, window, admin):
             await ws.close()
 
+    async def attach(self, key, name, data, content_type, status=200, query=""):
+        form = aiohttp.FormData()
+        form.add_field("file", data, filename=name, content_type=content_type)
+        async with self.client.post("/api/attachments" + query, data=form, headers={"Authorization": "Bearer " + key}) as r:
+            result = await r.json()
+            self.assertEqual(r.status, status, result)
+            return result
+
+    @staticmethod
+    def sample_video(frames=12):
+        """A short WebM video with a picture that changes, as a browser records the screen (no sound)."""
+        out = io.BytesIO()
+        with av.open(out, "w", format="webm") as container:
+            stream = container.add_stream("libvpx", rate=4)
+            stream.width, stream.height, stream.pix_fmt = 320, 180, "yuv420p"
+            for i in range(frames):
+                picture = np.full((180, 320, 3), i * 20, np.uint8)
+                for packet in stream.encode(av.VideoFrame.from_ndarray(picture, format="rgb24")):
+                    container.mux(packet)
+            for packet in stream.encode(None):
+                container.mux(packet)
+        return out.getvalue()
+
+    async def test_a_question_carries_pictures_recordings_and_videos(self):
+        key = await self.member()
+        other = await self.member("other")
+        self.service[APP].speech.name = "small.en"   # Recordings are heard with the loaded speech model.
+        sound = io.BytesIO()
+        with wave.open(sound, "wb") as w:
+            w.setnchannels(1); w.setsampwidth(2); w.setframerate(16000)
+            w.writeframes((np.sin(np.arange(16000) / 5) * 3000).astype(np.int16).tobytes())
+        picture = await self.attach(key, "screen.png", b"\x89PNG\r\n\x1a\nfake", "image/png")
+        self.assertEqual((picture["kind"], picture["name"]), ("image", "screen.png"))
+        second = await self.attach(key, "second.jpg", b"\xff\xd8\xffjpeg", "image/jpeg")
+        recording = await self.attach(key, "sound.webm", sound.getvalue(), "audio/webm")
+        self.assertEqual(recording["kind"], "audio")
+        video = await self.attach(key, "screen.webm", self.sample_video(), "video/webm")
+        self.assertEqual(video["kind"], "video")
+        # Only pictures, recordings and videos; pictures up to 5 MB, like everything the model sees.
+        await self.attach(key, "notes.pdf", b"%PDF-1.4", "application/pdf", status=400)
+        await self.attach(key, "huge.png", b"\x89PNG" + bytes(learning.IMAGE_LIMIT), "image/png", status=400)
+        await self.attach(key, "empty.wav", b"", "audio/wav", status=400)
+        await self.call("POST", "/api/attachments", key, {"file": "x"}, status=400)   # Not multipart.
+        # Another account cannot use them; a file taken out is gone.
+        await self.call("POST", "/api/ask", other, {"text": "Mine?", "attachments": [picture["id"]]}, status=400)
+        dropped = await self.attach(key, "drop.png", b"\x89PNGdrop", "image/png")
+        await self.call("DELETE", "/api/attachments/" + dropped["id"], key)
+        await self.call("POST", "/api/ask", key, {"text": "", "attachments": [dropped["id"]]}, status=400)
+        await self.call("POST", "/api/ask", key, {"text": "x", "attachments": ["a"] * 11}, status=400)
+        await self.call("POST", "/api/ask", key, {"text": "First question"})
+        await self.until(lambda: len(self.requests) >= 1)
+        ids = [picture["id"], second["id"], recording["id"], video["id"]]
+        await self.call("POST", "/api/ask", key, {"text": "What is on my screen?", "attachments": ids})
+        await self.until(lambda: len(self.requests) >= 2)
+        last = self.requests[-1]["messages"]
+        self.assertEqual(last[-3:-1], [{"role": "user", "content": "First question"},
+                                       {"role": "assistant", "content": "An answer."}], "the conversation goes along")
+        content = last[-1]["content"]
+        text, pictures = content[0]["text"], content[1:]
+        self.assertTrue(text.startswith("What is on my screen?\n[Picture: screen.png] [Picture: second.jpg] "
+                                        "[Recording: sound.webm] [Video: screen.webm]"), text)
+        self.assertIn("Picture 1 is screen.png.", text)
+        self.assertIn("The recording sound.webm. Transcript of the speech:\nA test question", text)
+        self.assertIn("Pictures 3 to 6 are still frames of the video screen.webm, in order.", text)
+        self.assertIn("screen.webm: This video has no sound", text)
+        urls = [p["image_url"]["url"] for p in pictures]
+        self.assertEqual(len(urls), 2 + learning.FRAMES)
+        self.assertTrue(urls[0].startswith("data:image/png;base64,") and urls[1].startswith("data:image/jpeg;base64,"))
+        self.assertTrue(all(u.startswith("data:image/jpeg;base64,/9j/") for u in urls[2:]), "video frames are JPEG")
+        # The conversation keeps the question with the names of its files; the files themselves are gone.
+        state = self.service[APP].state(self.service[APP].store.latest(await self.uid("member")))
+        self.assertEqual(state["items"][-1]["question"], "What is on my screen?\n[Picture: screen.png] "
+                         "[Picture: second.jpg] [Recording: sound.webm] [Video: screen.webm]")
+        await self.until(lambda: not list(self.service[APP].uploads.iterdir()))
+        await self.call("POST", "/api/ask", key, {"text": "Again", "attachments": [picture["id"]]}, status=400)
+        # Files alone make a question too.
+        alone = await self.attach(key, "only.png", b"\x89PNGonly", "image/png")
+        await self.call("POST", "/api/ask", key, {"attachments": [alone["id"]]})
+        await self.until(lambda: len(self.requests) >= 3)
+        self.assertEqual(self.requests[-1]["messages"][-1]["content"][0]["text"], "[Picture: only.png]\n\nPicture 1 is only.png.")
+
+    async def test_capture_on_the_website_goes_to_the_extension_of_the_same_account(self):
+        key = await self.member()
+        await self.call("POST", "/api/capture", key, {"kind": "image"}, status=409)   # No extension connected.
+        old = await self.socket("/ws/events?client=extension&typing=1", key)   # An extension from before Capture.
+        await old.receive_json()
+        self.assertIn("too old", (await self.call("POST", "/api/capture", key, {"kind": "image"}, status=409))["error"])
+        ext = await self.socket("/ws/events?client=extension&typing=1&capture=1", key)
+        await ext.receive_json()
+        window = await self.socket("/ws/events", key)   # The website's Questions & answers.
+        await window.receive_json()
+        theirs = await self.socket("/ws/events?client=extension&capture=1", self.admin)   # Another account's extension.
+        await theirs.receive_json()
+        await self.call("POST", "/api/capture", key, {"kind": "screen"}, status=400)
+        await self.call("POST", "/api/capture", key, {"kind": "audio", "action": "stop"}, status=400)   # Which run?
+        run = (await self.call("POST", "/api/capture", key, {"kind": "video"}))["run"]
+        self.assertEqual(await ext.receive_json(timeout=1), {"type": "capture", "run": run, "kind": "video", "action": "start"})
+        await self.call("POST", "/api/capture/done", key, {"run": run, "result": {"recording": True}})
+        self.assertEqual(await window.receive_json(timeout=1), {"type": "capture_done", "run": run, "result": {"recording": True}})
+        await self.call("POST", "/api/capture", key, {"kind": "video", "action": "stop", "run": run})
+        self.assertEqual(await ext.receive_json(timeout=1), {"type": "capture", "run": run, "kind": "video", "action": "stop"})
+        clip = await self.attach(key, "screen.webm", self.sample_video(4), "video/webm")
+        await self.call("POST", "/api/capture/done", key, {"run": run, "result": {"attachment": {
+            "id": clip["id"], "kind": "image", "name": "renamed", "thumb": "data:image/jpeg;base64,AAAA"}}})
+        self.assertEqual(await window.receive_json(timeout=1), {"type": "capture_done", "run": run, "result": {"attachment": {
+            "id": clip["id"], "kind": "video", "name": "screen.webm", "size": clip["size"], "thumb": "data:image/jpeg;base64,AAAA"}}})
+        await self.call("POST", "/api/capture/done", key, {"run": run, "result": {"error": "Chrome was not allowed to capture"}})
+        self.assertEqual((await window.receive_json(timeout=1))["result"], {"error": "Chrome was not allowed to capture"})
+        theirs_file = await self.attach(self.admin, "a.png", b"\x89PNGa", "image/png")
+        await self.call("POST", "/api/capture/done", key, {"run": run, "result": {"attachment": {"id": theirs_file["id"]}}}, status=400)
+        # An administrator viewing this account (View as) never captures its computer.
+        uid = await self.uid("member")
+        await self.call("POST", f"/api/capture?as={uid}", self.admin, {"kind": "image"}, status=403)
+        for ws in (old, theirs):   # Nothing reached the old extension or the other account's.
+            with self.assertRaises(asyncio.TimeoutError):
+                await ws.receive_json(timeout=0.3)
+        for ws in (old, ext, window, theirs):
+            await ws.close()
+
     async def member_id(self):
         users = (await self.call("GET", "/api/admin/users", self.admin))["users"]
         return next(u["id"] for u in users if u["username"] == "member")

@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Capture · Questions &amp; answers</title>
+<style>
+html,body{margin:0;height:100%;background:#1b222b;color:#edf1f3;font:14px/1.45 system-ui,sans-serif}
+body{display:flex;flex-direction:column;justify-content:center;gap:12px;padding:0 20px;box-sizing:border-box}
+h1{margin:0;font-size:15px;color:#9fb0c0}
+#what{font-weight:700}
+#what.live::before{content:"";display:inline-block;width:10px;height:10px;margin-right:8px;border-radius:50%;background:#e05d50}
+button{align-self:flex-start;font:inherit;color:#fff;background:#e05d50;border:0;border-radius:3px;padding:6px 14px;cursor:pointer}
+button[hidden]{display:none}
+.err{color:#ff8c8c}
+</style></head>
+<body><h1>Capture for the question box</h1><div id="what" role="status">Choose what to share…</div>
+<button id="stop" hidden>Stop</button>
+<script src="panel-ui.js"></script><script src="capture.js"></script></body></html>

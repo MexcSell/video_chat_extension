@@ -80,6 +80,11 @@ CAPTURE = ("audio", "text", "voice")  # Sockets that carry a call or the Windows
 TEXT_LIMIT = 2000  # Characters accepted per message from an in-browser recognizer.
 FLUSH_WAIT = 10  # Seconds to wait for the extension to finish pending speech.
 CASE_MAX_AGE = 6 * 3600  # A recording starts a fresh case 6 hours after the current one began.
+ATTACH_LIMIT = 100 * 1024 * 1024  # Bytes of a recording or video put in the question box. Pictures: learning.IMAGE_LIMIT.
+ATTACH_PER_QUESTION = 10  # Files one question can carry.
+ATTACH_WAITING = 30  # Files an account can have uploaded and not yet asked about.
+ATTACH_KEEP = 2 * 3600  # Seconds an uploaded file waits for its question before it is removed.
+ATTACH_LABEL = {"image": "Picture", "audio": "Recording", "video": "Video"}
 HISTORY_BUDGET = 12_000  # Characters of the case's earlier Q&A fed back so each answer continues the story.
 STORED = (".onnx", ".wasm", ".gz", ".png")  # Already compressed. Stored as-is in the download.
 AUDIO_EVERY_MAX = 3000  # Milliseconds. The longest the extension may gather call audio before sending it.
@@ -235,6 +240,9 @@ class Assistant:
         self.sockets = {}  # websocket -> (owner, session digest, console/extension/audio/text)
         self.typists = {}  # websocket -> owner, for extensions that can type into a page (Typing in /panel)
         self.windowers = {}  # websocket -> owner, for extensions that can open their own Q&A window (Open window)
+        self.capturers = {}  # websocket -> owner, for extensions that capture their computer (Capture-Image/Audio/Video)
+        # Files put in the question box, until their question is asked: id -> {owner, path, kind, name, mime, size, t}.
+        self.attachments = {}
         # Sign-ins waiting for the administrator: digest of the app's ticket -> request (see login()).
         self.sign_ins = {}
         self.support_asks = {}  # ask id -> {id, owner, since, answer: Future[bool]}: a Start support waiting for the administrator
@@ -407,6 +415,8 @@ class Assistant:
                     blocks.append({"type": "image", "source": {"type": "base64", "media_type": mime, "data": data}})
                 else:
                     blocks.append({"type": "text", "text": part.get("text", "")})
+            if said:  # The conversation so far, as for a question without pictures.
+                blocks.insert(0, {"type": "text", "text": f"Earlier in this chat:\n{said}\n\nThey just said:"})
             prompt = json.dumps({"type": "user", "message": {"role": "user", "content": blocks}}) + "\n"
             streamed = ["--input-format", "stream-json"]
         else:
@@ -482,7 +492,34 @@ class Assistant:
                    else {"max_tokens": answer_tokens(user["sentences"]), "reasoning_effort": effort})
         return self.completions(name, messages, options=options, timeout=300 if notes else 60 + more)
 
-    async def answer(self, user, cid, tid, question):
+    async def attached(self, attachments):
+        """What the answer model gets for the files of a question: notes on them (what a recording or a video's sound
+        says), and pictures (pictures, and still frames of a video). A file that cannot be used is said so."""
+        notes, pictures = [], []
+        for item in attachments:
+            name, kind = item["name"], item["kind"]
+            try:
+                if kind == "image":
+                    data = await asyncio.to_thread(Path(item["path"]).read_bytes)
+                    pictures.append({"type": "image_url", "image_url": {"url": learning.data_url(data, item["mime"])}})
+                    notes.append(f"Picture {len(pictures)} is {name}.")
+                    continue
+                if kind == "video":
+                    frames = await asyncio.to_thread(learning.video_frames, item["path"])
+                    first = len(pictures) + 1
+                    pictures += [{"type": "image_url", "image_url": {"url": learning.data_url(f, "image/jpeg")}} for f in frames]
+                    if frames:
+                        notes.append(f"Pictures {first} to {len(pictures)} are still frames of the video {name}, in order."
+                                     if len(frames) > 1 else f"Picture {first} is a still frame of the video {name}.")
+                try:
+                    notes.append(f"{'The recording' if kind == 'audio' else 'The video'} {name}. " + await self.listen(item["path"]))
+                except ValueError as exc:
+                    notes.append(f"{name}: {exc}")
+            except Exception as exc:  # A damaged or unreadable file: the question is still answered.
+                notes.append(f"{name} could not be opened ({exc or type(exc).__name__}).")
+        return notes, pictures
+
+    async def answer(self, user, cid, tid, question, attachments=()):
         db = self.store
         knowledge = db.knowledge(user["id"], learning.PROMPT_BUDGET, question) or "(nothing learned yet)"
         messages = [{"role": "system", "content": SYSTEM_PROMPT.format(
@@ -499,10 +536,12 @@ class Assistant:
             history.append(turn)
         for turn in reversed(history):
             messages.extend([{"role": "user", "content": turn["question"]}, {"role": "assistant", "content": turn["answer"]}])
-        messages.append({"role": "user", "content": question})
         event = {"id": tid, "case_id": cid}
         error = ""
         try:
+            notes, pictures = await self.attached(attachments) if attachments else ([], [])
+            asked = "\n\n".join([question, *notes])
+            messages.append({"role": "user", "content": [{"type": "text", "text": asked}, *pictures] if pictures else asked})
             deltas = self.model_stream(user, self.llm, messages)
             # Closing the stream at once ends a Claude Code process when an answer is interrupted.
             async with contextlib.aclosing(deltas):
@@ -518,6 +557,8 @@ class Assistant:
             db.write("UPDATE turns SET done=1,error=? WHERE id=?", (error, tid))
             await self.emit(user["id"], dict(event, type="answer_error" if error else "answer_done", error=error))
             self.answers.pop(tid, None)
+            for item in attachments:  # The files were for this answer only.
+                Path(item["path"]).unlink(missing_ok=True)
 
     async def listen(self, path):
         """Text spoken in a video or recording, from the speech model that is already loaded. It is transcribed
@@ -617,10 +658,10 @@ class Assistant:
             with contextlib.suppress(Exception):
                 await self.emit(user["id"], {"type": "knowledge"}, only="console")
 
-    async def submit(self, owner, cid, text, consume_draft=True):
+    async def submit(self, owner, cid, text, consume_draft=True, attachments=()):
         user = self.store.one("SELECT * FROM users WHERE id=?", (owner,))
         tid = self.store.new_turn(cid, text, consume_draft)
-        self.answers[tid] = (cid, asyncio.create_task(self.answer(user, cid, tid, text)))
+        self.answers[tid] = (cid, asyncio.create_task(self.answer(user, cid, tid, text, attachments)))
         await self.emit(owner, {"type": "question", "case_id": cid, "id": tid, "text": text, "keep_draft": not consume_draft})
 
     async def close_sessions(self, digests):
@@ -641,10 +682,19 @@ class Assistant:
         await asyncio.gather(*(ws.close(code=1008, message=reason) for ws, (owner, key, _) in
                                list(self.sockets.items()) if owner == uid or key in keys))
 
+    def prune_attachments(self, owner=None, keep=ATTACH_KEEP):
+        """Remove the files put in the question box that no question took in time (or all of an owner's)."""
+        now = time.time()
+        for key, item in list(self.attachments.items()):
+            if now - item["t"] > keep or item["owner"] == owner:
+                Path(item["path"]).unlink(missing_ok=True)
+                del self.attachments[key]
+
     async def expire(self):
         while True:
             await asyncio.sleep(30)
             self.prune_sign_ins()
+            self.prune_attachments()
             expired = self.store.rows("SELECT digest FROM sessions WHERE expires<=?", (time.time(),))
             self.store.write("DELETE FROM sessions WHERE expires<=?", (time.time(),))
             await self.close_sessions({row["digest"] for row in expired})
@@ -1485,16 +1535,71 @@ async def clear(request):
 
 
 async def ask(request):
+    """A typed question, with the files put in the question box (attachments: their ids from /api/attachments).
+    The question kept in the conversation names the files: [Picture: name], [Recording: name], [Video: name]."""
     app, uid = request.app[APP], request[USER]["id"]
     data = await body(request)
-    text = data.get("text")
-    if not isinstance(text, str) or not 0 < len(text.strip()) <= 20000:
+    text, ids = data.get("text", ""), data.get("attachments") or []
+    if not isinstance(ids, list) or len(ids) > ATTACH_PER_QUESTION or not all(isinstance(i, str) for i in ids):
+        fail(400, f"A question can carry at most {ATTACH_PER_QUESTION} files")
+    if not isinstance(text, str) or len(text.strip()) > 20000 or not (text.strip() or ids):
         fail(400, "Enter a question of up to 20,000 characters")
+    files = [app.attachments.get(i) for i in dict.fromkeys(ids)]
+    if not all(item and item["owner"] == uid for item in files):
+        fail(400, "A file in the question box is gone. Remove it and add it again.")
     case = owned_case(request, data["case_id"]) if data.get("case_id") is not None else app.store.latest(uid)
     if not case:
         case = await app.create_case(uid)
-    await app.submit(uid, case["id"], text.strip(), consume_draft=False)
+    for i in ids:
+        app.attachments.pop(i, None)
+    question = "\n".join(filter(None, [text.strip(), " ".join(f"[{ATTACH_LABEL[f['kind']]}: {f['name']}]" for f in files)]))
+    await app.submit(uid, case["id"], question, consume_draft=False, attachments=files)
     return web.json_response({"ok": True, "case_id": case["id"]})
+
+
+async def attach(request):
+    """POST: one file for the question box, as multipart/form-data field "file": a picture (up to 5 MB), a recording or
+    a video. It waits for its question for two hours. Answers {id, kind, name, size}. DELETE /api/attachments/{id}
+    takes it out again."""
+    app, uid = request.app[APP], request[USER]["id"]
+    if request.method == "DELETE":
+        item = app.attachments.get(request.match_info["id"])
+        if item and item["owner"] == uid:
+            Path(item["path"]).unlink(missing_ok=True)
+            del app.attachments[request.match_info["id"]]
+        return web.json_response({"ok": True})
+    if not request.content_type.startswith("multipart/"):
+        fail(400, "Send the file as multipart/form-data")
+    if sum(item["owner"] == uid for item in app.attachments.values()) >= ATTACH_WAITING:
+        fail(409, f"At most {ATTACH_WAITING} files can wait in the question box. Ask, or remove some first.")
+    reader = await request.multipart()
+    part = await reader.next()
+    if part is None or part.name != "file" or part.filename is None:
+        fail(400, "Send one file, in the field \"file\"")
+    name = Path(part.filename.replace("\\", "/")).name[:120] or "file"
+    content_type = part.headers.get("Content-Type", "")
+    kind = learning.attachment_kind(name, content_type)
+    if kind is None:
+        fail(400, f"{name}: only pictures (PNG, JPEG, GIF, WebP), recordings and videos go in the question box")
+    limit = learning.IMAGE_LIMIT if kind == "image" else ATTACH_LIMIT
+    fd, path = tempfile.mkstemp(dir=app.uploads, suffix=Path(name).suffix.lower()[:8])
+    size = 0
+    try:
+        with os.fdopen(fd, "wb") as f:
+            while chunk := await part.read_chunk(1 << 20):
+                size += len(chunk)
+                if size > limit:
+                    fail(400, f"{name} is larger than {limit // (1024 * 1024)} MB")
+                f.write(chunk)
+        if not size:
+            fail(400, f"{name} is empty")
+    except BaseException:
+        Path(path).unlink(missing_ok=True)
+        raise
+    key = secrets.token_hex(12)
+    app.attachments[key] = {"owner": uid, "path": path, "kind": kind, "name": name, "size": size, "t": time.time(),
+                            "mime": learning.image_type(name, content_type) if kind == "image" else content_type}
+    return web.json_response({"ok": True, "id": key, "kind": kind, "name": name, "size": size})
 
 
 # A line that reads as program code rather than speech: code punctuation at its end or start, a comment, an
@@ -1723,6 +1828,8 @@ async def ws_events(request):
         app.typists[ws] = user["id"]
     if request.query.get("client") == "extension" and request.query.get("window") == "1":
         app.windowers[ws] = user["id"]
+    if request.query.get("client") == "extension" and request.query.get("capture") == "1":
+        app.capturers[ws] = user["id"]
     try:
         # Every event goes out as it happens. Extensions that ask for ?batch=1 accept single events too.
         await ws.send_json(dict(app.state(app.store.latest(user["id"])), mode=user["mode"], sentences=user["sentences"],
@@ -1733,6 +1840,7 @@ async def ws_events(request):
         app.sockets.pop(ws, None)
         app.typists.pop(ws, None)
         app.windowers.pop(ws, None)
+        app.capturers.pop(ws, None)
     return ws
 
 
@@ -1760,6 +1868,64 @@ async def type_text(request):
     except (ConnectionError, RuntimeError):
         fail(409, "The browser extension just disconnected. Try again.")
     return web.json_response({"ok": True, "run": run})
+
+
+CAPTURE_KINDS = ("image", "audio", "video")
+
+
+async def capture(request):
+    """Capture-Image, Capture-Audio and Capture-Video on the website: the browser extension signed in to this
+    account captures its own computer, after Chrome asks there which screen to share, and puts the file in the
+    question box. {kind, action: "start"} answers {run}; audio and video record until {kind, action: "stop", run}.
+    Never for an account viewed with View as: only the account's own session captures its own computer."""
+    app, uid = request.app[APP], request[USER]["id"]
+    if "as" in request.query:
+        fail(403, "Capture works only for your own account, not for an account you are viewing")
+    data = await body(request)
+    kind, action = data.get("kind"), data.get("action", "start")
+    if kind not in CAPTURE_KINDS or action not in ("start", "stop"):
+        fail(400, "Expected a kind (image, audio or video) and an action (start or stop)")
+    run = data.get("run") if action == "stop" else secrets.token_hex(8)
+    if not isinstance(run, str) or not 0 < len(run) <= 64:
+        fail(400, "Expected the run to stop")
+    capturers = [ws for ws, owner in app.capturers.items() if owner == uid and not ws.closed]
+    if not capturers:
+        if any(owner == uid and client == "extension" for owner, _, client in app.sockets.values()):
+            fail(409, "The browser extension is too old to capture. Update it, then try again.")
+        fail(409, "The browser extension is not connected to this account. Sign in from its popup, "
+                  "on the computer to capture.")
+    try:  # The extension connected last is the one in use.
+        await capturers[-1].send_json({"type": "capture", "run": run, "kind": kind, "action": action})
+    except (ConnectionError, RuntimeError):
+        fail(409, "The browser extension just disconnected. Try again.")
+    return web.json_response({"ok": True, "run": run})
+
+
+async def captured(request):
+    """The extension reports a capture asked for on the website: {run, result}, where result is
+    {recording: true} once it records, {attachment: {id, kind, name, size, thumb}} when the file is in, or
+    {error}. The website's question boxes hear it as capture_done."""
+    app, uid = request.app[APP], request[USER]["id"]
+    data = await body(request)
+    run, result = data.get("run"), data.get("result")
+    if not isinstance(run, str) or not 0 < len(run) <= 64 or not isinstance(result, dict):
+        fail(400, "Expected a run and its result")
+    clean = {}
+    if isinstance(result.get("error"), str):
+        clean["error"] = result["error"][:2000]
+    elif result.get("recording"):
+        clean["recording"] = True
+    else:
+        found = result.get("attachment")
+        item = app.attachments.get(found.get("id")) if isinstance(found, dict) and isinstance(found.get("id"), str) else None
+        if not item or item["owner"] != uid:
+            fail(400, "Expected an uploaded file")
+        thumb = found.get("thumb")
+        clean["attachment"] = {"id": found["id"], "kind": item["kind"], "name": item["name"], "size": item["size"],
+                               **({"thumb": thumb} if isinstance(thumb, str) and len(thumb) <= 60_000
+                                  and thumb.startswith("data:image/jpeg;base64,") else {})}
+    await app.emit(uid, {"type": "capture_done", "run": run, "result": clean}, only="console")
+    return web.json_response({"ok": True})
 
 
 async def open_window(request):
@@ -2273,7 +2439,9 @@ def make_app(directory=None):
         web.post("/api/models/codex/check", check_codex),
         web.get("/api/cases", cases), web.post("/api/cases", new_case), web.get("/api/cases/{id}", case_detail), web.delete("/api/cases/{id}", case_detail),
         web.post("/api/ask", ask), web.post("/api/insert", insert), web.post("/api/generate", generate), web.post("/api/clear", clear),
-        web.post("/api/type", type_text), web.post("/api/type/done", typed), web.post("/api/window", open_window),
+        web.post("/api/type", type_text), web.post("/api/type/done", typed),
+        web.post("/api/attachments", attach), web.delete("/api/attachments/{id}", attach),
+        web.post("/api/capture", capture), web.post("/api/capture/done", captured), web.post("/api/window", open_window),
         web.get("/api/health", health),
         web.get("/api/knowledge", knowledge), web.post("/api/knowledge", knowledge), web.delete("/api/knowledge/{id}", forget),
         web.get("/ws/events", ws_events), web.get("/ws/audio", ws_audio), web.get("/ws/text", ws_text),

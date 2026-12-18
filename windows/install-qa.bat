@@ -4,6 +4,8 @@ cd /d "%~dp0"
 call install.bat /nopause || goto fail
 .venv\Scripts\python.exe -m pip install -r requirements-qa.txt || goto fail
 .venv\Scripts\python.exe -c "import tkinter, soundcard, pystray, PIL, websockets, numpy" || goto fail
+rem PyAV is for Capture-Video only: without it everything else still works, so a failed install does not stop here.
+.venv\Scripts\python.exe -m pip install "av>=12" || echo PyAV did not install. Capture-Video works once install-qa.bat runs again and it installs.
 if /i "%~1"=="/nopause" exit /b 0
 echo.
 echo Installed. Start Questions ^& answers with start-qa.bat.

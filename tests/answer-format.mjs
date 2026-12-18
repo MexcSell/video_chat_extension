@@ -196,9 +196,94 @@ try {
   assert.equal(await windowPage.locator(".autofit input").isChecked(), false);
   const m2Height = await height(".m2");
   assert.ok(Math.abs(await height(".qpane") / m2Height * 100 - 30) < 2, "the remembered share");
+
+  // Files in the question: added (several at once) or pasted, × takes one out, Ask sends their ids. Capture-Image
+  // puts a picture in at once; Capture-Audio records until Stop. On the website, the extension's answer comes later
+  // as capture_done, also before it is awaited; a recording that ends by itself says why.
+  await windowPage.setContent('<div style="position:relative;width:1000px;height:500px"><div id="win"></div></div>');
+  await windowPage.addScriptTag({path: fileURLToPath(new URL("../extension/panel-ui.js", import.meta.url))});
+  await windowPage.evaluate(() => {
+    window.calls = [];
+    let n = 0, runs = 0;
+    const kind = type => type.startsWith("image/") ? "image" : type.startsWith("audio/") ? "audio" : "video";
+    window.win = VCPanel.create({root: document.querySelector("#win").attachShadow({mode: "open"}), mode: "window", opacity: 1,
+      onAsk: (text, caseId, ids) => (calls.push(["ask", text, ids]), {ok: true}),
+      onAttach: file => new Promise(resolve => setTimeout(() => resolve({id: "f" + ++n, kind: kind(file.type)}), 150)),
+      onDetach: id => calls.push(["detach", id]),
+      onCapture: async (k, action, run) => {
+        calls.push(["capture", k, action, run || null]);
+        if (k === "image") return {attachment: {id: "c1", kind: "image", name: "screen-1.jpg",
+          thumb: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AN//Z"}};
+        if (k === "audio") return action === "start" ? {recording: true, run: "a1"} : {attachment: {id: "c2", kind: "audio", name: "sound-1.webm"}};
+        const r = run || "w" + ++runs;   // The website: the extension answers later, as capture_done.
+        if (action === "stop" && r === "w1")   // This answer comes before the panel waits for it.
+          window.win.handle({type: "capture_done", run: r, result: {attachment: {id: "c3", kind: "video", name: "screen-2.webm"}}});
+        return {pending: r};
+      }});
+    window.win.handle({type: "state", items: [], case_id: 1});
+  });
+  const chipNames = () => windowPage.locator(".chip .nm").allInnerTexts();
+  const calls = () => windowPage.evaluate(() => window.calls);
+  const message = () => windowPage.locator(".msg").innerText();
+  const file = (name, mimeType) => ({name, mimeType, buffer: Buffer.from("x")});
+  await windowPage.locator(".askf input[type=file]").setInputFiles([file("photo.png", "image/png"), file("notes.txt", "text/plain")]);
+  assert.deepEqual(await chipNames(), ["photo.png"], "a picture goes in; a text file does not");
+  assert.match(await message(), /notes\.txt: only pictures/);
+  assert.equal(await windowPage.locator(".chip.up").count(), 1, "uploading");
+  await windowPage.locator(".askf textarea").fill("What is this?");
+  await windowPage.locator(".fb .ask").click();
+  assert.equal(await message(), "Wait until the files are in the question.");
+  await windowPage.locator(".chip.up").waitFor({state: "detached"});
+  await windowPage.evaluate(() => {   // Paste a recording into the box.
+    const data = new DataTransfer();
+    data.items.add(new File(["x"], "call.webm", {type: "audio/webm"}));
+    window.win.el.querySelector(".askf textarea").dispatchEvent(new ClipboardEvent("paste", {clipboardData: data, bubbles: true}));
+  });
+  assert.deepEqual(await chipNames(), ["photo.png", "call.webm"]);
+  await windowPage.locator(".chip").nth(1).locator(".x").click();   // Out while it uploads: let go once it is in.
+  await windowPage.waitForFunction(() => window.calls.some(c => c[0] === "detach"));
+  assert.deepEqual((await calls()).filter(c => c[0] === "detach"), [["detach", "f2"]]);
+  assert.deepEqual(await chipNames(), ["photo.png"]);
+
+  const cap = kind => windowPage.locator(`.fb .cap[data-kind="${kind}"]`);
+  await cap("image").click();
+  await windowPage.locator(".chip img").nth(1).waitFor();
+  assert.deepEqual(await chipNames(), ["photo.png", "screen-1.jpg"], "Capture-Image: a picture with its thumbnail");
+  await cap("audio").click();
+  await windowPage.waitForFunction(() => window.win.el.querySelector('.cap[data-kind="audio"]').textContent.startsWith("Stop · 0:0"));
+  assert.ok(await cap("audio").evaluate(b => b.classList.contains("on")), "red while it records");
+  assert.match(await message(), /Recording the sound… Press Stop/);
+  await cap("audio").click();
+  await windowPage.waitForFunction(() => window.win.el.querySelectorAll(".chip").length === 3);
+  assert.equal(await cap("audio").innerText(), "Capture-Audio");
+  assert.deepEqual((await calls()).filter(c => c[1] === "audio"), [["capture", "audio", "start", null], ["capture", "audio", "stop", "a1"]]);
+
+  // The website: start answers {pending}, and the extension's capture_done follows.
+  await cap("video").click();
+  await windowPage.waitForFunction(() => window.calls.some(c => c[1] === "video"));
+  await windowPage.evaluate(() => window.win.handle({type: "capture_done", run: "w1", result: {recording: true}}));
+  await windowPage.waitForFunction(() => window.win.el.querySelector('.cap[data-kind="video"]').textContent.startsWith("Stop"));
+  await cap("video").click();
+  await windowPage.waitForFunction(() => window.win.el.querySelectorAll(".chip").length === 4);
+  assert.deepEqual((await chipNames()).at(-1), "screen-2.webm", "an answer that came before it was awaited is kept");
+  await cap("video").click();   // A second recording ends by itself (Chrome stopped sharing).
+  await windowPage.evaluate(() => window.win.handle({type: "capture_done", run: "w2", result: {recording: true}}));
+  await windowPage.waitForFunction(() => window.win.el.querySelector('.cap[data-kind="video"]').textContent.startsWith("Stop"));
+  await windowPage.evaluate(() => window.win.handle({type: "capture_done", run: "w2", result: {error: "Sharing stopped."}}));
+  await windowPage.waitForFunction(() => window.win.el.querySelector('.cap[data-kind="video"]').textContent === "Capture-Video");
+  assert.equal(await message(), "Sharing stopped.");
+
+  await windowPage.locator(".fb .ask").click();
+  await windowPage.waitForFunction(() => window.calls.some(c => c[0] === "ask"));
+  assert.deepEqual((await calls()).find(c => c[0] === "ask"), ["ask", "What is this?", ["f1", "c1", "c2", "c3"]]);
+  assert.equal(await windowPage.locator(".chip").count(), 0, "asked: the files went with the question");
+  assert.equal(await windowPage.locator(".askf textarea").inputValue(), "");
+  await windowPage.locator(".askf input[type=file]").setInputFiles(Array.from({length: 11}, (_, i) => file(`p${i}.png`, "image/png")));
+  assert.equal(await windowPage.locator(".chip").count(), 10);
+  assert.equal(await message(), "A question carries at most 10 files.");
   console.log("Passed desktop/mobile, streaming, restored answers, history, literal HTML, code block, hidden conversation, " +
-    "spacing, scroll bar, window (Hide conversation, divider, fixed layout), case bar, question/answer line and " +
-    "Fit automatically checks.");
+    "spacing, scroll bar, window (Hide conversation, divider, fixed layout), case bar, question/answer line, " +
+    "Fit automatically, files in the question and capture checks.");
 } finally {
   await browser.close();
 }

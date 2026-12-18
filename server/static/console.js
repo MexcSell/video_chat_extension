@@ -22,8 +22,14 @@ const panel = VCPanel.create({
       if (p.hideConversation != null) localStorage.setItem("vca.hideConversation", p.hideConversation ? "1" : "0");
     } catch {}
   },
-  onAsk: (text, case_id) => api("/api/ask", "POST", {text, case_id}),
+  onAsk: (text, case_id, attachments = []) => api("/api/ask", "POST", {text, case_id, ...(attachments.length && {attachments})}),
   onInsert: (text, case_id) => api("/api/insert", "POST", {text, case_id}),
+  // Pictures, recordings and videos in the question box go to the service at once; Ask names them.
+  onAttach: (file, name) => { const form = new FormData(); form.append("file", file, name); return upload("/api/attachments", form); },
+  onDetach: id => api("/api/attachments/" + id, "DELETE").catch(() => {}),
+  // Capture-Image/Audio/Video: the browser extension signed in to this account captures its computer, after Chrome
+  // asks there which screen to share. The file comes back as a capture_done event. Never for an account in View as.
+  onCapture: async (kind, action, run) => ({pending: (await api("/api/capture", "POST", {kind, action, ...(run && {run})})).run}),
   onGenerate: case_id => api("/api/generate", "POST", {case_id}),
   // Typing: the browser extension signed in to this account types the box's text, like a person, into the text
   // box last used on a page in its browser. The end of the run comes back as a typing_done event.
@@ -48,7 +54,15 @@ function message(id, text = "", error = false) {
 // While an administrator is viewing another account, its id. User-scoped calls (cases, ask,
 // typing, generate) carry ?as=<id> so the server runs them as that account; admin and self calls do not.
 let actAs = null;
-const userScoped = path => /^\/api\/(cases|ask|insert|type|generate|clear|sentences|mode)(\/|\?|$)/.test(path);
+const userScoped = path => /^\/api\/(cases|ask|insert|type|generate|clear|sentences|mode|attachments|capture)(\/|\?|$)/.test(path);
+// A file for the question box, as multipart/form-data.
+async function upload(path, form) {
+  if (actAs && userScoped(path)) path += (path.includes("?") ? "&" : "?") + "as=" + actAs;
+  const response = await fetch(path, {method: "POST", body: form});
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || response.statusText);
+  return result;
+}
 async function api(path, method = "GET", data) {
   if (actAs && userScoped(path)) path += (path.includes("?") ? "&" : "?") + "as=" + actAs;
   const response = await fetch(path, {method, headers: data ? {"Content-Type": "application/json"} : {},

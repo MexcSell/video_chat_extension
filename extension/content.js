@@ -31,7 +31,11 @@
       onPopout: () => toBg({ type: "popout" }),
       onClear: case_id => toBg({ type: "offscreen", cmd: { type: "clear", case_id } }),
       onGenerate: case_id => toBg({ type: "offscreen", cmd: { type: "generate", case_id } }),
-      onAsk: (text, case_id) => toBg({ type: "offscreen", cmd: { type: "ask", text, case_id } }),
+      onAsk: (text, case_id, attachments) => toBg({ type: "offscreen", cmd: { type: "ask", text, case_id, attachments } }),
+      // Files in the question box and Capture-…: the extension uploads them and captures this computer.
+      onAttach: file => VCPanel.sendInParts(file, part => toBg({ type: "offscreen", cmd: { type: "attach-part", ...part } })),
+      onDetach: id => toBg({ type: "offscreen", cmd: { type: "detach", id } }),
+      onCapture: (kind, action, run) => toBg({ type: "offscreen", cmd: { type: "capture", kind, action, run } }),
       onInsert: (text, case_id) => toBg({ type: "offscreen", cmd: { type: "insert", text, case_id } }),
       onNew: () => toBg({ type: "offscreen", cmd: { type: "new" } }),
       onSentences: sentences => toBg({ type: "offscreen", cmd: { type: "sentences", sentences } }),

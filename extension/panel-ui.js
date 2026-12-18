@@ -13,7 +13,11 @@
  * between it and the answer, without autoFit or once the line is dragged), layoutChoice: false (always the question and
  * answer layout, with no Layout in Settings), and what the buttons do: onAsk(text,
  * case_id), onType(text) types the box's text like a person (F8; null stops), onInsert(text, case_id), onGenerate(case_id)
- * (F9), onNew(), onClear(case_id), onSentences(n), onDraft(text) hears the box as it is typed. A button whose callback is
+ * (F9), onNew(), onClear(case_id), onSentences(n), onDraft(text) hears the box as it is typed, onAttach(file, name) puts
+ * a picture, recording or video in the box ({id, kind, name}), onDetach(id) takes one out again, onCapture(kind, action,
+ * run) captures the terminal's screen ("image") or records its sound ("audio") or screen ("video"): action "start",
+ * then "stop" for a recording; it answers {attachment}, {recording: true, run}, {error}, or {pending: run} when the
+ * answer comes later as a capture_done event. onAsk gets the ids of the files as a third argument. A button whose callback is
  * missing is not shown. onChange(patch) hears the settings changed in the panel. In "window" mode the panel listens for
  * F8 and F9 itself; on a page, typer.js does and calls p.typeNow() and p.generate().
  */
@@ -158,9 +162,9 @@
 .msg:empty{display:none}
 .msg.err{color:var(--err)}
 .foot{flex:none;display:flex;align-items:flex-start;gap:8px;padding:6px 8px;background:var(--rail-bg);cursor:auto}
-.askf{flex:1;min-width:0;display:flex;margin:0}
+.askf{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px;margin:0}
 .askf[hidden]{display:none}
-.askf textarea{flex:1;min-width:0;height:52px;margin:0;padding:6px 8px;resize:none;overflow-y:hidden;outline:none;
+.askf textarea{flex:none;min-width:0;height:52px;margin:0;padding:6px 8px;resize:none;overflow-y:hidden;outline:none;
   background:var(--entry);color:var(--ink);border:1px solid var(--edge);border-radius:2px;font:inherit;line-height:18px;
   user-select:text;-webkit-user-select:text;cursor:text}
 .askf textarea:focus{border-color:var(--on)}
@@ -171,7 +175,17 @@
 .fb kbd::before{content:"("}
 .fb kbd::after{content:")"}
 .fb kbd[hidden]{display:none}
-.fb .typ.on{background:var(--live);color:#fff}
+.fb .typ.on,.fb .cap.on{background:var(--live);color:#fff}
+/* Files in the question box: a picture's thumbnail, or a sign for a recording or a video; × takes one out. */
+.chips{display:flex;flex-wrap:wrap;gap:4px}
+.chips:empty{display:none}
+.chip{display:flex;align-items:center;gap:6px;max-width:230px;padding:2px 2px 2px 2px;background:var(--btn);border-radius:3px}
+.chip img,.chip .ic{flex:none;width:40px;height:30px;object-fit:cover;border-radius:2px;background:var(--entry);
+  display:grid;place-items:center;color:var(--accent);font-size:15px}
+.chip .nm{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px}
+.chip.up .nm::after{content:" · uploading…";color:var(--muted)}
+.panel .chip .x{flex:none;padding:2px 7px;background:transparent;font-size:15px;line-height:1}
+.askf.drop textarea{border-color:var(--on);border-style:dashed}
 /* Scroll bars that show, in both themes. */
 .said,.qtext,.abox,.scroll,.askf textarea{scrollbar-width:auto;scrollbar-color:var(--thumb) var(--rail-bg)}
 .panel.mini>:not(.bar){display:none}
@@ -346,13 +360,18 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       </div>
       <output class="msg"></output>
       <div class="foot">
-        <form class="askf"><textarea aria-label="Question" rows="2" maxlength="20000" autocomplete="off" spellcheck="true"
+        <form class="askf"><div class="chips" aria-label="Files in the question"></div><input type="file" multiple hidden
+          accept="image/png,image/jpeg,image/gif,image/webp,audio/*,video/*"><textarea aria-label="Question" rows="2" maxlength="20000" autocomplete="off" spellcheck="true"
           placeholder="Type a question… (Enter asks, Shift+Enter: new line)"></textarea></form>
         <div class="fb">
           <div><button type="button" class="ask" title="Ask the question in the box (Enter)">Ask</button><button type="button" class="typ"
             title="Type the box's text like a person into the text box last used, then stop (F8 · F8 or Esc stops it early)"><span>Typing</span><kbd>F8</kbd></button><button
             type="button" class="ins" title="Put the box's text in as the answer to the latest question, in place of the model's answer">Insert</button><button
             type="button" class="gen" title="Answer what has been said so far (F9)"><span>Generate Answer</span><kbd>F9</kbd></button></div>
+          <div><button type="button" class="add" title="Put pictures, recordings or videos in the question (or paste or drop them in the box)">Add file</button><button
+            type="button" class="cap" data-kind="image" title="Capture the screen of this computer into the question">Capture-Image</button><button
+            type="button" class="cap" data-kind="audio" title="Record the sound of this computer into the question (press again to stop; 2 minutes at most)">Capture-Audio</button><button
+            type="button" class="cap" data-kind="video" title="Record the screen of this computer, with its sound, into the question (press again to stop; 2 minutes at most)">Capture-Video</button></div>
         </div>
       </div>
       ${mode === "overlay" ? ["n", "s", "e", "w", "ne", "nw", "se", "sw"].map(d => `<div class="h ${d}" data-h="${d}"></div>`).join("") : ""}`;
@@ -421,16 +440,157 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       e.preventDefault();
       if (!o.onAsk || asking) return;
       const text = askInput.value.trim();
-      if (!text) { status("Type a question first.", true); askInput.focus(); return; }
+      if (files.some(f => f.uploading)) { status("Wait until the files are in the question.", true); return; }
+      if (!text && !files.length) { status("Type a question first.", true); askInput.focus(); return; }
       asking = true; updateFooter();
       status("");
       try {
-        const result = await o.onAsk(text, caseId);
+        const result = await o.onAsk(text, caseId, files.map(f => f.id));
         if (!result || result.error) throw new Error(result?.error || "Connection lost");
         clearBox();
+        for (const item of [...files]) dropFile(item, false);   // Asked: they went with the question.
       } catch (err) { status(err.message, true); }
       finally { asking = false; updateFooter(); askInput.focus(); }
     });
+    // ---- files in the question box: added, pasted, dropped or captured; × takes one out ----
+    const MAX_FILES = 10, CAPTURE_MAX = 120;   // Files in one question; seconds a recording lasts at most.
+    const chips = $(".chips"), fileInput = askForm.querySelector("input[type=file]"), addFile = $(".fb .add");
+    const capButtons = [...el.querySelectorAll(".fb .cap")];
+    addFile.hidden = !o.onAttach;
+    for (const b of capButtons) b.hidden = !o.onCapture;
+    addFile.parentElement.hidden = !o.onAttach && !o.onCapture;
+    const files = [];   // {id, kind, name, uploading, url, chip}
+    const SIGN = { image: "▣", audio: "♪", video: "▶" }, WORD = { image: "Picture", audio: "Recording", video: "Video" };
+    const kindOf = file => /^image\/(png|jpeg|gif|webp)$/.test(file.type) ? "image"
+      : file.type.startsWith("audio/") ? "audio" : file.type.startsWith("video/") ? "video" : null;
+    function showFile(item, thumb) {
+      const chip = item.chip = document.createElement("div");
+      chip.className = "chip" + (item.uploading ? " up" : "");
+      chip.title = WORD[item.kind] + ": " + item.name;
+      const picture = thumb || item.url;
+      const look = document.createElement(picture ? "img" : "span");
+      if (picture) { look.src = picture; look.alt = ""; } else { look.className = "ic"; look.textContent = SIGN[item.kind]; }
+      const name = document.createElement("span");
+      name.className = "nm"; name.textContent = item.name;
+      const x = document.createElement("button");
+      x.type = "button"; x.className = "x"; x.textContent = "×";
+      x.title = "Take " + item.name + " out of the question"; x.setAttribute("aria-label", x.title);
+      x.onclick = () => { dropFile(item, true); askInput.focus(); };
+      chip.append(look, name, x);
+      chips.append(chip);
+    }
+    function dropFile(item, tell) {
+      const at = files.indexOf(item);
+      if (at >= 0) files.splice(at, 1);
+      item.chip?.remove();
+      if (item.url) URL.revokeObjectURL(item.url);
+      if (tell && item.id) o.onDetach?.(item.id);
+    }
+    function addAttachment(found) {
+      const item = { id: found.id, kind: found.kind, name: found.name };
+      files.push(item);
+      showFile(item, found.thumb);
+    }
+    function addFiles(list) {
+      for (const file of list) {
+        if (files.length >= MAX_FILES) { status(`A question carries at most ${MAX_FILES} files.`, true); break; }
+        const kind = kindOf(file);
+        if (!kind) { status(`${file.name || "This file"}: only pictures (PNG, JPEG, GIF, WebP), recordings and videos.`, true); continue; }
+        const item = { kind, name: file.name || WORD[kind].toLowerCase(), uploading: true, url: kind === "image" ? URL.createObjectURL(file) : null };
+        files.push(item);
+        showFile(item);
+        Promise.resolve(o.onAttach(file, item.name)).then(result => {
+          if (!result || result.error || !result.id) throw new Error(result?.error || "Connection lost");
+          if (!files.includes(item)) { o.onDetach?.(result.id); return; }   // Taken out while it uploaded.
+          Object.assign(item, { id: result.id, kind: result.kind || kind, uploading: false });
+          item.chip.classList.remove("up");
+        }).catch(err => { dropFile(item, false); status(`${item.name}: ${err.message}`, true); });
+      }
+    }
+    addFile.onclick = () => fileInput.click();
+    fileInput.addEventListener("change", () => { addFiles([...fileInput.files]); fileInput.value = ""; });
+    askInput.addEventListener("paste", e => {
+      const list = [...(e.clipboardData?.files || [])];
+      if (list.length && o.onAttach) { e.preventDefault(); addFiles(list); }
+    });
+    const carriesFiles = e => [...(e.dataTransfer?.types || [])].includes("Files") && !!o.onAttach;
+    askForm.addEventListener("dragover", e => { if (carriesFiles(e)) { e.preventDefault(); askForm.classList.add("drop"); } });
+    askForm.addEventListener("dragleave", () => askForm.classList.remove("drop"));
+    askForm.addEventListener("drop", e => {
+      askForm.classList.remove("drop");
+      if (!carriesFiles(e)) return;
+      e.preventDefault();
+      addFiles([...e.dataTransfer.files]);
+    });
+    // Capture: a picture of the screen at once; a recording of the sound or the screen from the first press to the
+    // second (or CAPTURE_MAX). A result that comes later (the website asks the extension) arrives as capture_done.
+    let recording = null;   // {kind, run, since, timer}
+    const waiting = new Map(), early = new Map();   // run -> resolve; run -> results that came before they were awaited
+    function later(run) {
+      const queued = early.get(run);
+      if (queued?.length) { const result = queued.shift(); if (!queued.length) early.delete(run); return Promise.resolve(result); }
+      return new Promise(resolve => waiting.set(run, resolve));
+    }
+    function captured(ev) {
+      const resolve = waiting.get(ev.run);
+      if (resolve) { waiting.delete(ev.run); resolve(ev.result || {}); return; }
+      if (recording?.run === ev.run && !ev.result?.recording) { finishRecording(ev.result || {}); return; }   // It stopped by itself.
+      if (!early.has(ev.run)) early.set(ev.run, []);
+      early.get(ev.run).push(ev.result || {});
+      if (early.size > 20) early.delete(early.keys().next().value);
+    }
+    const settle = async result => result?.pending ? { ...(await later(result.pending)), run: result.pending } : (result || {});
+    const capButton = kind => capButtons.find(b => b.dataset.kind === kind);
+    function showCaptures() {
+      for (const b of capButtons) {
+        const on = recording?.kind === b.dataset.kind;
+        b.classList.toggle("on", on);
+        if (on) {
+          const s = Math.floor((Date.now() - recording.since) / 1000);
+          b.textContent = `Stop · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+        } else b.textContent = "Capture-" + { image: "Image", audio: "Audio", video: "Video" }[b.dataset.kind];
+      }
+    }
+    function finishRecording(result) {
+      if (!recording) return;
+      clearInterval(recording.timer);
+      recording = null;
+      showCaptures();
+      if (result.error) status(result.error, true);
+      else if (result.attachment) { addAttachment(result.attachment); status(""); }
+    }
+    async function capture(kind) {
+      if (recording) {
+        if (recording.kind !== kind || recording.stopping) return;
+        const rec = recording;
+        rec.stopping = true;
+        status("Saving the recording…");
+        try { finishRecording(await settle(await o.onCapture(kind, "stop", rec.run))); }
+        catch (err) { finishRecording({ error: err.message }); }
+        return;
+      }
+      if (files.length >= MAX_FILES) { status(`A question carries at most ${MAX_FILES} files.`, true); return; }
+      const button = capButton(kind);
+      button.disabled = true;
+      status(kind === "image" ? "Capturing the screen…" : "Starting the recording…");
+      try {
+        const result = await settle(await o.onCapture(kind, "start"));
+        if (result.error) throw new Error(result.error);
+        if (result.recording) {
+          recording = { kind, run: result.run, since: Date.now() };
+          recording.timer = setInterval(() => {
+            showCaptures();
+            if (recording && Date.now() - recording.since >= CAPTURE_MAX * 1000) capture(recording.kind);
+          }, 500);
+          status(`Recording ${kind === "audio" ? "the sound" : "the screen"}… Press Stop to put it in the question (2 minutes at most).`);
+        } else if (result.attachment) { addAttachment(result.attachment); status(""); }
+        else throw new Error("Nothing was captured");
+      } catch (err) { status(err.message, true); }
+      finally { button.disabled = false; showCaptures(); }
+    }
+    for (const b of capButtons) b.addEventListener("click", () => capture(b.dataset.kind));
+    for (const b of [addFile, ...capButtons]) b.addEventListener("mousedown", e => e.preventDefault());
+
     // Insert: the box's text becomes the answer of the latest question, in place of the model's answer.
     insert.onclick = async () => {
       const text = askInput.value;
@@ -869,6 +1029,9 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
           if (r) { r.a.classList.remove("live"); r.turn.done = true; if (r.turn === latest) setView("answer"); }
           break;
         }
+        case "capture_done":   // The extension captured for the website's question box (or could not).
+          captured(ev);
+          break;
         case "typing_done":   // A run of Typing ended: typed in full, stopped, or failed.
           if (ev.run && ev.run === typingRun) finishTyping(ev.result || {});
           else if (ev.run && typing) {
@@ -920,7 +1083,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     // ---- drag-anywhere (move) ----
     let drag = null;
     el.addEventListener("pointerdown", async (e) => {
-      if (embedded || e.button !== 0 || e.target.closest("button,input,textarea,select,.split,.hsplit,.h") || e.target === scroll) return;
+      if (embedded || e.button !== 0 || e.target.closest("button,input,textarea,select,.split,.hsplit,.h,.chip") || e.target === scroll) return;
       // A press on a scroll bar scrolls; it does not move the panel.
       if (e.target.clientWidth && e.offsetX > e.target.clientWidth && e.target.scrollHeight > e.target.clientHeight) return;
       const inBar = !!e.target.closest(".bar");
@@ -991,6 +1154,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       generate: runGenerate, typeNow, status, el,
       stopTyping() { if (typing) o.onType(null); },
       destroy() {
+        if (recording) clearInterval(recording.timer);
         fit.disconnect(); el.remove(); style.remove();
         window.removeEventListener("resize", applyRect);
         window.removeEventListener("keydown", onKey, true);
@@ -998,6 +1162,21 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     };
   }
 
+  // A file sent in pieces of base64 text, for a way that carries only JSON: extension messages, and the desktop
+  // window's port to Chrome (which takes 1 MB a message). send(piece) answers each piece; the last answer is the result.
+  async function sendInParts(file, send, size = 512 * 1024) {
+    const upload = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    let result = null;
+    for (let at = 0; ; at += size) {
+      const bytes = new Uint8Array(await file.slice(at, at + size).arrayBuffer());
+      let text = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) text += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      const last = at + size >= file.size;
+      result = await send({ upload, data: btoa(text), first: at === 0, last, name: file.name || "file", mime: file.type || "" });
+      if (!result || result.error || last) return result;
+    }
+  }
+
   if (typeof module !== "undefined") module.exports = { conversationText, conversationFile };
-  else window.VCPanel = { create, conversationText };
+  else window.VCPanel = { create, conversationText, sendInParts };
 })();

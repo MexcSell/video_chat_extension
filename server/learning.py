@@ -87,6 +87,64 @@ def kind_of(filename, content_type=""):
     return None
 
 
+AUDIO = {".mp3", ".wav", ".m4a", ".ogg", ".opus", ".flac", ".aac", ".wma"}
+FRAMES = 4  # Still pictures of a video in a question that the answer model sees, spread over the video.
+FRAME_WIDTH = 1280
+
+
+def attachment_kind(filename, content_type=""):
+    """"image", "audio" or "video" for a file that can go with a question, else None."""
+    kind = kind_of(filename, content_type)
+    if kind == "image":
+        return "image"
+    if kind != "media":
+        return None
+    ext = Path(filename or "").suffix.lower()
+    content_type = (content_type or "").split(";")[0].strip().lower()
+    if content_type.startswith("audio/") or (ext in AUDIO and not content_type.startswith("video/")):
+        return "audio"
+    return "video"
+
+
+def jpeg(frame, width=FRAME_WIDTH):
+    """A video frame as JPEG bytes, at most `width` pixels wide."""
+    import av
+    if frame.width > width:
+        frame = frame.reformat(width=width, height=max(2, round(frame.height * width / frame.width / 2) * 2))
+    codec = av.CodecContext.create("mjpeg", "w")
+    codec.width, codec.height, codec.pix_fmt = frame.width, frame.height, "yuvj420p"
+    codec.options = {"qscale": "4"}
+    codec.flags |= getattr(av.codec.context.Flags, "qscale", 0)
+    codec.global_quality = 4 * 118
+    packets = codec.encode(frame.reformat(format="yuvj420p")) + codec.encode(None)
+    return b"".join(bytes(packet) for packet in packets)
+
+
+def video_frames(path, count=FRAMES):
+    """Up to `count` JPEG frames spread over a video, first to last. A recording from a browser often does not
+    say how long it is, so one frame a second is kept as it is decoded and `count` are picked from those."""
+    import av
+    kept, next_at = [], 0.0
+    with av.open(str(path)) as container:
+        if not container.streams.video:
+            return []
+        stream = container.streams.video[0]
+        stream.thread_type = "AUTO"
+        last = None
+        for frame in container.decode(stream):
+            last = frame
+            at = frame.time if frame.time is not None else next_at
+            if at >= next_at:
+                kept.append(jpeg(frame))
+                next_at = at + 1.0
+                last = None
+        if last is not None:  # The end of the video, too.
+            kept.append(jpeg(last))
+    if len(kept) <= count:
+        return kept
+    return [kept[round(i * (len(kept) - 1) / (count - 1))] for i in range(count)] if count > 1 else kept[-1:]
+
+
 def image_type(filename, content_type=""):
     content_type = (content_type or "").split(";")[0].strip().lower()
     return IMAGE_TYPES.get(Path(filename or "").suffix.lower()) or (

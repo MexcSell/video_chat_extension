@@ -110,7 +110,10 @@ async function main() {
     let body = "";
     request.on("data", (part) => body += part);
     request.on("end", () => {
-      const question = JSON.parse(body).messages.at(-1).content;
+      // A question with pictures comes as parts: its text, and the pictures, which are counted.
+      const content = JSON.parse(body).messages.at(-1).content;
+      const question = typeof content === "string" ? content : content.filter((part) => part.type === "text").map((part) => part.text).join(" ")
+        + ` (${content.filter((part) => part.type === "image_url").length} pictures)`;
       response.setHeader("Content-Type", "text/event-stream");
       for (const delta of ["Reply to: ", question]) response.write(`data: ${JSON.stringify({ choices: [{ delta: { content: delta } }] })}\n\n`);
       response.end("data: [DONE]\n\n");
@@ -190,7 +193,9 @@ async function main() {
   step("Loading the stamped build in Chromium");
   const launch = (build, profile) => chromium.launchPersistentContext(join(work, profile), {
     channel: "chromium", headless: !headed,
-    args: [`--disable-extensions-except=${build}`, `--load-extension=${build}`, "--autoplay-policy=no-user-gesture-required"],
+    // Capture-…: Chrome's chooser picks the whole screen by itself, as a person would.
+    args: [`--disable-extensions-except=${build}`, `--load-extension=${build}`, "--autoplay-policy=no-user-gesture-required",
+      "--auto-select-desktop-capture-source=Entire screen"],
   });
   const context = await launch(extension, "profile");
   const outside = new Set();
@@ -257,6 +262,8 @@ async function main() {
     await browser.send("Extensions.triggerAction", { id, targetId: targetInfos.find((t) => t.url === call.url()).targetId });
   };
   await triggerOnCall();
+  await popup.waitForFunction(() => !document.querySelector("#start").disabled, null, { timeout: 30000 })
+    .catch(async () => { throw new Error("Start support stayed disabled: " + JSON.stringify(await status()) + " · " + await popup.textContent("#msg")); });
   await startSupport(popup, "wrong-password");
   await popup.waitForFunction(() => document.querySelector("#startMsg").textContent === "Incorrect password", null, { timeout: 20000 });
   assert.equal((await status()).capturing, false, "a wrong password starts nothing");
@@ -319,6 +326,65 @@ async function main() {
   await panel.click(".cases .new");
   await panel.waitForFunction(() => document.querySelector("div").shadowRoot.querySelector(".msg").textContent === "A new conversation.");
   step("  inserted, then a new conversation");
+  step("Capture-Image puts a picture of this computer's screen in the question; Ask sends it with the question");
+  const chipNames = () => panel.locator(".chip:not(.up) .nm").allTextContents();
+  await panel.click('.fb .cap[data-kind="image"]');
+  await until(async () => (await chipNames()).some((name) => /^screen-[\d-]+\.jpg$/.test(name)), "the screen's picture in the question", 30000)
+    .catch(async (err) => { throw new Error(err.message + ": " + await panel.locator(".msg").textContent()); });
+  assert.equal(await panel.locator(".chip img").count(), 1, "with its thumbnail");
+  await panel.fill(".askf textarea", "What is on my screen?");
+  await panel.press(".askf textarea", "Enter");
+  const shown = await answered(/What is on my screen\?/, 30000);
+  assert.match(shown.question, /^What is on my screen\?\n?\[Picture: screen-[\d-]+\.jpg\]$/);
+  assert.match(shown.answer, /\(1 pictures\)$/, "the model got the picture");
+  assert.equal(await panel.locator(".chip").count(), 0, "the question took the file");
+  step(`  "${shown.question.replace("\n", " ")}" → "${shown.answer.slice(-40)}"`);
+  step("Capture-Video records the screen until Stop; × takes a file out of the question again");
+  await panel.click('.fb .cap[data-kind="video"]');
+  await panel.waitForFunction(() => /^Stop/.test(document.querySelector("div").shadowRoot.querySelector('.cap[data-kind="video"]').textContent),
+    null, { timeout: 30000 });
+  await sleep(2500);
+  await panel.click('.fb .cap[data-kind="video"]');
+  await until(async () => (await chipNames()).some((name) => /^screen-[\d-]+\.webm$/.test(name)), "the screen recording in the question", 30000);
+  await panel.click(".chip .x");
+  assert.equal(await panel.locator(".chip").count(), 0);
+  step("  recorded, then taken out");
+  step("Capture-Audio with no call running: Chrome shares the screen without sound here (Linux), and the box says so");
+  await panel.click('.fb .cap[data-kind="audio"]');
+  await panel.waitForFunction(() => /shared no sound/.test(document.querySelector("div").shadowRoot.querySelector(".msg").textContent),
+    null, { timeout: 30000 });
+  assert.equal(await panel.locator(".chip").count(), 0);
+  step("Capture-Audio while support runs records the call it hears, with no window; asked from the website, Chrome's choice comes up");
+  const captureWindows = () => context.pages().filter((page) => page.url().includes("/capture.html")).length;
+  await triggerOnCall();
+  await startSupport(popup, "luca-pw");
+  await popup.waitForFunction(() => /^Listening to this tab/.test(document.querySelector("#msg").textContent), null, { timeout: 60000 });
+  await panel.click('.fb .cap[data-kind="audio"]');
+  await panel.waitForFunction(() => /^Stop/.test(document.querySelector("div").shadowRoot.querySelector('.cap[data-kind="audio"]').textContent),
+    null, { timeout: 20000 });
+  assert.equal(captureWindows(), 0, "no capture window: the call is already heard");
+  await sleep(1500);
+  await panel.click('.fb .cap[data-kind="audio"]');
+  await until(async () => (await chipNames()).some((name) => /^sound-[\d-]+\.webm$/.test(name)), "the call's sound in the question", 30000)
+    .catch(async (err) => { throw new Error(err.message + ": " + await panel.locator(".msg").textContent()); });
+  await panel.click(".chip .x");
+  // The same press on the website (signed in as luca there) reaches this extension, which never records the call
+  // for it unasked: the capture window opens and Chrome asks which screen or tab to share.
+  // The website open in the same Chrome: the same computer.
+  const thisComputer = (await worker.evaluate(() => chrome.storage.local.get("deviceId"))).deviceId;
+  const website = await fetch(serverUrl + "/api/login", { method: "POST", headers: json,
+    body: JSON.stringify({ username: config.username, password: "luca-pw", device: thisComputer }) });
+  assert.equal(website.status, 200, await website.clone().text());
+  const cookie = website.headers.getSetCookie()[0].split(";")[0];
+  const opened = context.waitForEvent("page", { predicate: (page) => page.url().includes("/capture.html"), timeout: 30000 });
+  const asked = await fetch(serverUrl + "/api/capture", { method: "POST", headers: { ...json, Cookie: cookie },
+    body: JSON.stringify({ kind: "audio", action: "start" }) });
+  assert.equal(asked.status, 200, await asked.clone().text());
+  await opened;
+  await popup.click("#start");
+  await popup.waitForFunction(() => document.querySelector("#start").textContent === "Start support", null, { timeout: 20000 });
+  await until(async () => !(await status()).capturing, "capture to stop");
+  step("  the call's sound went in and out of the question; the website's press opened the capture window");
 
   // ---- 7. Real audio: needs a window ----
   if (headed) {

@@ -137,12 +137,136 @@ async function typeForWindow(ev) {
   else typedBack(ev.run, reply || {error: "The extension did not answer"});
 }
 
+// ---- Capture-Image, Capture-Audio, Capture-Video: this computer's screen or sound, into the question box ----
+// Chrome asks which screen, window or tab to share every time, in a small capture window (capture.html): Chrome lets
+// only the page that asked use what was shared. A picture is taken at once; a recording runs there until it is stopped
+// (the question box stops it at 2 minutes), and shows there while it runs. Capture-Audio while support runs records
+// the call's sound that is already captured here, not a second capture, and needs no choice.
+const CAPTURE_LONGEST = 125000;   // Milliseconds. A recording stops by itself past this.
+const ATTACH_LARGEST = 100 * 1024 * 1024;   // Bytes. The service takes no larger recording or video.
+const CHOOSE_WAIT = 180000, SAVE_WAIT = 120000;   // Milliseconds for a choice in Chrome, and for a recording to be saved.
+const recordings = new Map();   // run -> {stream, recorder, done: Promise<Blob>, timer}: the call's sound, recorded here
+const windowWaits = new Map();   // run -> resolve, for the capture window's next result
+const websiteRuns = new Set();   // runs the website asked for: their results go back to it
+const stamp = () => new Date().toISOString().slice(0, 19).replace("T", "-").replaceAll(":", "");
+
+function fromWindow(run, wait) {
+  return new Promise(resolve => {
+    windowWaits.set(run, resolve);
+    setTimeout(() => {
+      if (windowWaits.get(run) !== resolve) return;
+      windowWaits.delete(run);
+      resolve({error: "Nothing came from the capture window in time."});
+    }, wait);
+  });
+}
+// The capture window's result: for whoever waits for it, or else (a recording that stopped by itself, or a closed
+// window) for the question box as a capture_done event.
+function windowResult(run, result) {
+  const resolve = windowWaits.get(run);
+  if (resolve) { windowWaits.delete(run); resolve(result); return; }
+  if (result.recording) return;
+  if (websiteRuns.delete(run)) captureBack(run, result);
+  else send({ev: {type: "capture_done", run, result}});
+}
+
+function stopRecorder(rec) {
+  clearTimeout(rec.timer);
+  if (rec.recorder.state !== "inactive") rec.recorder.stop();
+  rec.stream.getTracks().forEach(track => track.stop());
+}
+
+function recordCall(run, tracks) {
+  const stream = new MediaStream(tracks.map(track => track.clone()));
+  const type = "audio/webm";
+  const recorder = new MediaRecorder(stream, {mimeType: MediaRecorder.isTypeSupported(type + ";codecs=opus") ? type + ";codecs=opus" : type,
+    audioBitsPerSecond: 64000});
+  const chunks = [];
+  recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+  const done = new Promise(resolve => { recorder.onstop = () => resolve(new Blob(chunks, {type})); });
+  const rec = {stream, recorder, done};
+  rec.timer = setTimeout(() => stopRecorder(rec), CAPTURE_LONGEST);
+  recorder.start(1000);
+  recordings.set(run, rec);
+}
+
+async function uploadFile(blob, name) {
+  if (!token) throw new Error("Sign in first");
+  const form = new FormData();
+  form.append("file", blob, name);
+  const response = await fetch(serverUrl + "/api/attachments", {method: "POST", headers: {Authorization: "Bearer " + token},
+    body: form, credentials: "omit", cache: "no-store"});
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || "Server returned HTTP " + response.status);
+  return result;
+}
+
+// {attachment} for a picture or a finished recording, {recording: true, run} once a recording runs, or {error}.
+// Capture-Audio pressed in this extension while support runs records the call it already hears. Pressed on the
+// website (website), every capture goes through the capture window: Chrome asks here which screen or tab to share,
+// and the window shows the recording until it stops.
+async function captureFile(kind, action, run, website = false) {
+  if (!["image", "audio", "video"].includes(kind)) throw new Error("Unknown capture");
+  if (!token) throw new Error("Sign in first");
+  if (action === "stop") {
+    const rec = recordings.get(run);
+    if (!rec) {   // Recorded in the capture window.
+      const saved = fromWindow(run, SAVE_WAIT);
+      chrome.runtime.sendMessage({to: "capture", type: "stop", run}).catch(() => {});
+      return saved;
+    }
+    recordings.delete(run);
+    stopRecorder(rec);
+    const blob = await rec.done;
+    if (!blob.size) throw new Error("Nothing was recorded.");
+    if (blob.size > ATTACH_LARGEST) throw new Error("The recording is larger than 100 MB.");
+    return {attachment: await uploadFile(blob, `sound-${stamp()}.webm`)};
+  }
+  run = run || crypto.randomUUID();
+  const call = capture?.stream?.getAudioTracks().filter(track => track.readyState === "live") || [];
+  if (kind === "audio" && call.length && !website) { recordCall(run, call); return {recording: true, run}; }
+  const chosen = fromWindow(run, CHOOSE_WAIT);
+  const opened = await chrome.runtime.sendMessage({to: "bg", type: "capture-window", run, kind}).catch(err => ({error: err.message}));
+  if (opened?.error) { windowWaits.delete(run); throw new Error(opened.error); }
+  const result = await chosen;
+  return result.recording ? {recording: true, run} : result;
+}
+
+const captureBack = (run, result) => api("/api/capture/done", "POST", {run, result}).catch(() => {});
+// Capture-… pressed on the website: capture here, then tell the website's question box how it went.
+async function captureForWebsite(ev) {
+  let result;
+  if (ev.action !== "stop") websiteRuns.add(ev.run);
+  try {
+    const done = await captureFile(ev.kind, ev.action, ev.run, true);
+    result = done.error ? {error: done.error} : done.recording ? {recording: true} : {attachment: done.attachment};
+  } catch (err) { result = {error: err.message}; }
+  if (!result.recording) websiteRuns.delete(ev.run);
+  captureBack(ev.run, result);
+}
+
+// A file pasted, dropped or added in a question box of this extension, in pieces (see VCPanel.sendInParts).
+const arriving = new Map();   // upload -> {chunks, size, name, mime}
+async function filePart(msg) {
+  if (msg.first) arriving.set(msg.upload, {chunks: [], size: 0, name: String(msg.name || "file"), mime: String(msg.mime || "")});
+  const file = arriving.get(msg.upload);
+  if (!file) throw new Error("The file did not arrive whole. Add it again.");
+  const bytes = Uint8Array.from(atob(String(msg.data || "")), c => c.charCodeAt(0));
+  file.size += bytes.length;
+  if (file.size > ATTACH_LARGEST) { arriving.delete(msg.upload); throw new Error("larger than 100 MB"); }
+  file.chunks.push(bytes);
+  if (!msg.last) return {ok: true};
+  arriving.delete(msg.upload);
+  return uploadFile(new Blob(file.chunks, {type: file.mime}), file.name);
+}
+
 function openEvents() {
   clearTimeout(evTimer);
   if (!token) return;
   // typing=1: this extension can type for the service's Q&A window (Typing there arrives as type_text).
   // window=1: it opens its own Q&A window for the website's Open window (arrives as open_window).
-  const ws = evWs = new WebSocket(wsBase() + "/ws/events?client=extension&typing=1&window=1", ["vca", "session." + token]);
+  // capture=1: it captures this computer for the website's Capture-Image/Audio/Video (arrives as capture).
+  const ws = evWs = new WebSocket(wsBase() + "/ws/events?client=extension&typing=1&window=1&capture=1", ["vca", "session." + token]);
   ws.onmessage = e => {
     if (evWs !== ws) return;
     const received = JSON.parse(e.data);
@@ -150,6 +274,7 @@ function openEvents() {
       if (ev.type === "type_text") { typeForWindow(ev); continue; }
       if (ev.type === "type_stop") { chrome.runtime.sendMessage({to: "bg", type: "type-stop"}).catch(() => {}); continue; }
       if (ev.type === "open_window") { chrome.runtime.sendMessage({to: "bg", type: "popout"}).catch(() => {}); continue; }
+      if (ev.type === "capture") { captureForWebsite(ev); continue; }
       const cap = localCapture(ev);
       if (cap && (ev.type === "partial" || ev.type === "draft")) continue;   // Already shown, and newer here.
       if (cap && ev.type === "question" && !ev.keep_draft) {
@@ -524,7 +649,14 @@ async function command(msg) {
       if (case_id == null) throw new Error("Start support or ask a question first");
       return api("/api/generate", "POST", {case_id});
     }
-    case "ask": return api("/api/ask", "POST", {text: msg.text, ...(msg.case_id != null && {case_id: msg.case_id})});
+    case "ask": return api("/api/ask", "POST", {text: msg.text, ...(msg.case_id != null && {case_id: msg.case_id}),
+      ...(msg.attachments?.length && {attachments: msg.attachments})});
+    case "attach-part": return filePart(msg);
+    case "detach": return api("/api/attachments/" + encodeURIComponent(msg.id), "DELETE");
+    case "capture":
+      try { return await captureFile(msg.kind, msg.action, msg.run); }
+      catch (err) { return {error: err.message}; }
+    case "capture-result": windowResult(String(msg.run || ""), msg.result || {}); break;
     case "insert": return api("/api/insert", "POST", {text: msg.text, ...(msg.case_id != null && {case_id: msg.case_id})});
     case "new": return api("/api/cases", "POST", {});
     case "sentences": return api("/api/sentences", "PUT", {sentences: msg.sentences});

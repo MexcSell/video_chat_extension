@@ -29,7 +29,12 @@ new QWebChannel(qt.webChannelTransport, channel => {
       },
       onType: text => command(text == null ? { type: "type-stop" } : { type: "type", text }),
       onDraft: text => command({ type: "draft", text }),
-      onAsk: (text, case_id) => offscreen({ type: "ask", case_id, text }),
+      onAsk: (text, case_id, attachments) => offscreen({ type: "ask", case_id, text, attachments }),
+      // Files in the question box and Capture-…: Chrome's extension uploads them (in pieces: the port to Chrome takes
+      // 1 MB a message) and captures this computer.
+      onAttach: file => VCPanel.sendInParts(file, part => offscreen({ type: "attach-part", ...part })),
+      onDetach: id => offscreen({ type: "detach", id }),
+      onCapture: (kind, action, run) => offscreen({ type: "capture", kind, action, run }),
       onInsert: (text, case_id) => offscreen({ type: "insert", case_id, text }),
       onNew: () => offscreen({ type: "new" }),
       onGenerate: case_id => offscreen({ type: "generate", case_id }),

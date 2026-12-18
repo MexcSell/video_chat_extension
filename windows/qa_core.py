@@ -7,6 +7,7 @@ The service device is used as it is, exactly as the extension uses it:
     GET  /ws/events                      every question, answer and setting as it happens
     GET  /ws/audio                       Start support: {"type": "confirm"} first, then 16 kHz mono 16-bit audio
     POST /api/ask, /api/generate, /api/insert, PUT /api/mode, /api/sentences, DELETE /api/cases/{id}
+    POST /api/attachments, DELETE /api/attachments/{id}   files in the question box; Ask sends their ids
 
 Nothing here needs Windows or a display, so it is tested on any system. vca_qa.py is the window.
 """
@@ -528,3 +529,223 @@ class SpeakerCapture:
                     player.play(quiet)
         except Exception:
             pass  # Capture still works while the call plays sound; only its silences arrive late.
+
+
+# ---- files in the question: added, pasted or captured on this computer ----
+MAX_FILES = 10           # Files in one question. The service device checks the same.
+CAPTURE_LONGEST = 120    # Seconds a recording lasts at most, as in the extension.
+IMAGE_WIDTH = 1920       # A picture of the screen, at most this wide, as in the extension.
+VIDEO_WIDTH, VIDEO_FPS = 1280, 5   # A recording of the screen: the service device takes still frames of it.
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+               ".webp": "image/webp"}
+AUDIO_TYPES = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".m4a": "audio/mp4", ".ogg": "audio/ogg",
+               ".opus": "audio/opus", ".flac": "audio/flac", ".aac": "audio/aac", ".wma": "audio/x-ms-wma"}
+VIDEO_TYPES = {".mp4": "video/mp4", ".mkv": "video/x-matroska", ".webm": "video/webm", ".mov": "video/quicktime",
+               ".avi": "video/x-msvideo", ".m4v": "video/mp4", ".mpeg": "video/mpeg", ".mpg": "video/mpeg",
+               ".wmv": "video/x-ms-wmv"}
+SIGN = {"image": "▣", "audio": "♪", "video": "▶"}
+WORD = {"image": "Picture", "audio": "Recording", "video": "Video"}
+
+
+def file_type(name):
+    """(kind, mime) of a file that can go with a question, by its name: ("image"|"audio"|"video", type), or None."""
+    ext = Path(name).suffix.lower()
+    for kind, types in (("image", IMAGE_TYPES), ("audio", AUDIO_TYPES), ("video", VIDEO_TYPES)):
+        if ext in types:
+            return kind, types[ext]
+    return None
+
+
+def stamp(when=None):
+    return time.strftime("%Y-%m-%d-%H%M%S", time.localtime(when))
+
+
+def multipart(name, data, mime):
+    """A form with one file in the field "file", as the website sends it. Returns (body, content type)."""
+    boundary = "vca" + os.urandom(12).hex()
+    quoted = name.replace("\\", "_").replace('"', "_").replace("\r", " ").replace("\n", " ")
+    head = (f"--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{quoted}\"\r\n"
+            f"Content-Type: {mime}\r\n\r\n").encode("utf-8")
+    return head + data + f"\r\n--{boundary}--\r\n".encode(), "multipart/form-data; boundary=" + boundary
+
+
+def upload(client, name, data, mime):
+    """Put a file in the question box on the service device: {id, kind, name, size}. Ask sends the ids."""
+    body, content_type = multipart(name, data, mime)
+    reply, _ = client.request("POST", "/api/attachments", body, content_type, timeout=300)
+    return json.loads(reply)
+
+
+def detach(client, attachment_id):
+    """× on a file: the service device lets it go."""
+    client.json("DELETE", f"/api/attachments/{attachment_id}")
+
+
+def grab_screen():
+    """A picture of every screen of this computer, as one image (Pillow)."""
+    from PIL import ImageGrab
+    return ImageGrab.grab(all_screens=True)
+
+
+def fit_width(image, width):
+    if image.width <= width:
+        return image
+    from PIL import Image
+    return image.resize((width, max(1, round(image.height * width / image.width))), Image.LANCZOS)
+
+
+def jpeg(image, width=IMAGE_WIDTH, quality=85):
+    """A picture as JPEG bytes, at most width wide."""
+    import io
+    out = io.BytesIO()
+    fit_width(image.convert("RGB"), width).save(out, "JPEG", quality=quality)
+    return out.getvalue()
+
+
+def wav(pcm, rate=RATE):
+    """16-bit mono PCM as a WAV file."""
+    import io
+    import wave
+    out = io.BytesIO()
+    with wave.open(out, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return out.getvalue()
+
+
+class Recording:
+    """Capture-Audio and Capture-Video: what the speakers play (WASAPI loopback, as Start support hears the call),
+    and for a video every screen too, from start to stop(), CAPTURE_LONGEST seconds at most. It starts at once and
+    runs on threads of its own; it never touches Start support's stream, which goes on as before.
+
+    finish() waits for the file: (name, bytes, mime), a WAV for the sound and an MP4 for the screen (MPEG-4 video at
+    VIDEO_FPS frames a second, AAC sound). on_end(error) is told when it stops by itself (the time is up, or the
+    sound or the screen failed): finish() then gives what was recorded until then, or raises the error."""
+    def __init__(self, kind, speaker="", on_end=None, grab=grab_screen, sound=None, longest=CAPTURE_LONGEST):
+        self.kind, self.on_end, self.grab, self.longest = kind, on_end, grab, longest
+        self.since = time.monotonic()
+        self.running, self.done = threading.Event(), threading.Event()
+        self.running.set()
+        self.blocks, self.error, self.result = queue.Queue(), "", None
+        self.name = f"{'sound' if kind == 'audio' else 'screen'}-{stamp()}.{'wav' if kind == 'audio' else 'mp4'}"
+        make = sound or (lambda on_block, on_error: SpeakerCapture(speaker, on_block, on_error))
+        self.sound = make(self.blocks.put, self.failed)
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def seconds(self):
+        return time.monotonic() - self.since
+
+    def failed(self, error):
+        if not self.error:
+            self.error = error
+        self.running.clear()
+
+    def stop(self):
+        self.running.clear()
+
+    def finish(self, timeout=60):
+        """Stop, and the recording: (name, bytes, mime)."""
+        self.stop()
+        if not self.done.wait(timeout):
+            raise RuntimeError("The recording did not finish saving")
+        if self.result is None:
+            raise RuntimeError(self.error or "Nothing was recorded")
+        return self.result
+
+    def pcm(self):
+        chunks = []
+        while True:
+            try:
+                chunks.append(self.blocks.get_nowait())
+            except queue.Empty:
+                return b"".join(chunks)
+
+    def run(self):
+        by_itself = False
+        try:
+            if self.kind == "audio":
+                sound = []
+                while self.running.is_set() and self.seconds() < self.longest:
+                    time.sleep(0.05)
+                    sound.append(self.pcm())
+                by_itself = self.running.is_set() or bool(self.error)
+                self.sound.stop()
+                sound.append(self.pcm())
+                data = b"".join(sound)
+                if data:
+                    self.result = (self.name, wav(data), "audio/wav")
+            else:
+                by_itself = self.video()
+        except Exception as err:
+            self.error = self.error or f"Cannot record the screen: {err}"
+            by_itself = True
+        finally:
+            self.running.clear()
+            self.sound.stop()
+            self.done.set()
+        if by_itself and self.on_end:
+            self.on_end(self.error)
+
+    def video(self):
+        """Record the screen and the sound into an MP4 until stopped. True when it stopped by itself."""
+        import io
+        from fractions import Fraction
+        import av
+        import numpy as np
+        first = fit_width(self.grab(), VIDEO_WIDTH)
+        width, height = first.width // 2 * 2, first.height // 2 * 2
+        out = io.BytesIO()
+        container = av.open(out, "w", format="mp4")
+        picture = container.add_stream("mpeg4", rate=VIDEO_FPS)
+        settings = picture.codec_context
+        settings.width, settings.height, settings.pix_fmt = width, height, "yuv420p"
+        settings.bit_rate, settings.time_base = 1_500_000, Fraction(1, VIDEO_FPS)
+        sound = container.add_stream("aac", rate=RATE, layout="mono")
+        sound.codec_context.bit_rate = 48_000
+        heard = [0, 0]  # samples encoded, frames encoded
+
+        def mux(packets):
+            for packet in packets:
+                container.mux(packet)
+
+        def hear():
+            pcm = self.pcm()
+            if pcm:
+                samples = np.frombuffer(pcm, "<i2").reshape(1, -1)
+                frame = av.AudioFrame.from_ndarray(samples, format="s16", layout="mono")
+                frame.sample_rate, frame.pts, frame.time_base = RATE, heard[0], Fraction(1, RATE)
+                heard[0] += samples.shape[1]
+                mux(sound.encode(frame))
+
+        def see(image, at):
+            frame = av.VideoFrame.from_image(image.convert("RGB")).reformat(width, height, "yuv420p")
+            frame.pts, frame.time_base = at, Fraction(1, VIDEO_FPS)
+            mux(picture.encode(frame))
+            heard[1] += 1
+
+        last = -1
+        image = first
+        while True:
+            at = round(self.seconds() * VIDEO_FPS)
+            if at > last:
+                see(image if image.size == (width, height) else image.resize((width, height)), at)
+                last = at
+            hear()
+            if not self.running.is_set() or self.seconds() >= self.longest:
+                break
+            time.sleep(max(0.0, (last + 1) / VIDEO_FPS - self.seconds()))
+            if not self.running.is_set():
+                break
+            image = fit_width(self.grab(), VIDEO_WIDTH)
+        by_itself = self.running.is_set() or bool(self.error)
+        self.sound.stop()
+        time.sleep(0.1)
+        hear()
+        mux(picture.encode(None))
+        mux(sound.encode(None))
+        container.close()
+        if heard[1]:
+            self.result = (self.name, out.getvalue(), "video/mp4")
+        return by_itself

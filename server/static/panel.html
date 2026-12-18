@@ -38,7 +38,20 @@ const panel = VCPanel.create({
   },
   onClear: id => request("/api/cases/" + id, "DELETE"),
   onGenerate: case_id => request("/api/generate", "POST", {case_id}),
-  onAsk: (text, case_id) => request("/api/ask", "POST", {text, case_id}),
+  onAsk: (text, case_id, attachments = []) => request("/api/ask", "POST", {text, case_id, ...(attachments.length && {attachments})}),
+  // Pictures, recordings and videos in the question box go to the service at once; Ask names them.
+  onAttach: async (file, name) => {
+    const form = new FormData();
+    form.append("file", file, name);
+    return (await fetch("/api/attachments", {method: "POST", body: form})).json();
+  },
+  onDetach: id => fetch("/api/attachments/" + id, {method: "DELETE"}).catch(() => {}),
+  // Capture-Image/Audio/Video: the browser extension signed in to this account captures its computer, after Chrome
+  // asks there which screen to share. The file comes back as a capture_done event.
+  onCapture: async (kind, action, run) => {
+    const r = await request("/api/capture", "POST", {kind, action, ...(run && {run})});
+    return r.error ? r : {pending: r.run};
+  },
   onInsert: (text, case_id) => request("/api/insert", "POST", {text, case_id}),
   onNew: () => request("/api/cases", "POST", {}),
   onSentences: sentences => request("/api/sentences", "PUT", {sentences}),
