@@ -2,16 +2,16 @@
 (async () => {
   const { os } = await chrome.runtime.getPlatformInfo();
   document.getElementById("install").textContent = (os === "win" ? "py -3" : "python3") + " install.py " + chrome.runtime.id;
-  const s = await chrome.storage.local.get(["opacity", "windowOpacity", "windowSplit", "windowRail", "theme", "method", "textSize", "spacing", "hideConversation", "autoFit", "questionSize", "captureArea"]);
+  const s = await chrome.storage.local.get(["opacity", "windowOpacity", "windowRail", "theme", "textSize", "spacing", "hideConversation", "autoFit", "questionSize", "captureArea"]);
   const toBg = (msg) => chrome.runtime.sendMessage({ to: "bg", ...msg });
   const host = document.createElement("div");
   document.body.appendChild(host);
   const panel = VCPanel.create({
     root: host.attachShadow({ mode: "open" }), mode: "window",
-    opacity: s.opacity ?? s.windowOpacity ?? 0.85, split: s.windowSplit, rail: s.windowRail, theme: s.theme, method: s.method ?? 2, textSize: s.textSize,
+    opacity: s.opacity ?? s.windowOpacity ?? 0.85, rail: s.windowRail, theme: s.theme, textSize: s.textSize,
     spacing: s.spacing, hideConversation: s.hideConversation, autoFit: s.autoFit, questionSize: s.questionSize, captureArea: s.captureArea,
-    onChange: (p) => chrome.storage.local.set({ ...(p.split && { windowSplit: p.split }), ...(p.rail && { windowRail: p.rail }), ...(p.theme && { theme: p.theme }),
-      ...(p.method && { method: p.method }), ...(p.textSize && { textSize: p.textSize }), ...(p.opacity != null && { opacity: p.opacity }),
+    onChange: (p) => chrome.storage.local.set({ ...(p.rail && { windowRail: p.rail }), ...(p.theme && { theme: p.theme }),
+      ...(p.textSize && { textSize: p.textSize }), ...(p.opacity != null && { opacity: p.opacity }),
       ...(p.spacing != null && { spacing: p.spacing }), ...(p.hideConversation != null && { hideConversation: p.hideConversation }),
       ...(p.autoFit != null && { autoFit: p.autoFit }), ...(p.questionSize && { questionSize: p.questionSize }),
       ...(p.captureArea && { captureArea: p.captureArea }), }),
@@ -31,6 +31,8 @@
     onCase: id => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "case", id } }),
     onOpenCase: id => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "open-case", id } }),
     onSentences: sentences => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "sentences", sentences } }),
+    onMode: mode => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "mode", mode } }),
+    onEffort: effort => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "effort", effort } }),
     // moving the OS window: dragging anywhere in the panel repositions it
     beginMove: async () => {
       const w = await chrome.windows.getCurrent();
@@ -42,10 +44,8 @@
   });
   chrome.storage.onChanged.addListener((c) => {
     if (c.opacity) panel.setOpacity(c.opacity.newValue ?? 0.85);
-    if (c.windowSplit) panel.setSplit(c.windowSplit.newValue);
     if (c.windowRail) panel.setRail(c.windowRail.newValue);
     if (c.theme) panel.setTheme(c.theme.newValue);
-    if (c.method) panel.setMethod(c.method.newValue ?? 2);
     if (c.textSize) panel.setTextSize(c.textSize.newValue);
     if (c.spacing) panel.setSpacing(c.spacing.newValue);
     if (c.hideConversation) panel.setHistoryHidden(!!c.hideConversation.newValue);

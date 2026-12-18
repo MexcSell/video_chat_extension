@@ -308,7 +308,9 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
     async def test_an_earlier_case_is_opened_and_support_continues_it(self):
         """Picking an earlier case in the list opens it for the account: every window shows it, questions go to it, and
         the next Start support continues it, with its earlier questions and answers before the new ones. New starts
-        a fresh case and opens it the same way, so Start support goes on in it and leaves no empty case behind. A case made long ago does not roll into a new one: the 6 hours count from Start support."""
+        a fresh case and opens it the same way. Start support never makes a new case while one is open: it goes on in
+        the case on screen every time. A case made long ago does not roll into a new one: the 6 hours count from Start
+        support."""
         app = self.service[APP]
         key = await self.member()
         uid = await self.uid("member")
@@ -362,16 +364,44 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(fresh, (first, newest))
         listed = await self.call("GET", "/api/cases", key)
         self.assertEqual((listed["open"], listed["continues"]), (fresh, fresh), "New: a fresh case, opened")
-        ws = await self.capture("/ws/text", key)
-        self.assertEqual((await ws.receive_json())["case_id"], fresh, "Start support goes on in the case New made")
+        for _ in range(2):   # Every Start support, not only the first.
+            ws = await self.capture("/ws/text", key)
+            self.assertEqual((await ws.receive_json())["case_id"], fresh, "Start support goes on in the case New made")
+            await ws.close()
+            while (await self.call("GET", "/api/cases", key))["recording"] is not None:
+                await asyncio.sleep(0.01)
+            self.assertEqual((await self.call("GET", "/api/cases", key))["continues"], fresh)
+        self.assertEqual(len((await self.call("GET", "/api/cases", key))["cases"]), 3, "no new case made by Start support")
+
+        # The Windows app names the case on its screen: Start support continues it, and it opens in every window.
+        ws = await self.capture(f"/ws/text?case_id={first}", key)
+        self.assertEqual((await ws.receive_json())["case_id"], first, "the case named is continued")
+        while (msg := await events.receive_json(timeout=5))["type"] != "state" or msg["case_id"] != first:
+            pass
+        self.assertEqual([t["question"] for t in msg["items"]], ["First?", "Second?", "Third?"], "every window shows it")
         await ws.close()
-        self.assertIsNone((await self.call("GET", "/api/cases", key))["continues"], "once: then a new case each time")
-        self.assertEqual(len((await self.call("GET", "/api/cases", key))["cases"]), 3, "no empty case left behind")
-        await self.call("POST", f"/api/cases/{first}/open", key)
+        while (await self.call("GET", "/api/cases", key))["recording"] is not None:
+            await asyncio.sleep(0.01)
+        listed = await self.call("GET", "/api/cases", key)
+        self.assertEqual((listed["open"], listed["continues"]), (first, first), "still open after support stops")
+
         await self.call("DELETE", f"/api/cases/{first}", key)
         listed = await self.call("GET", "/api/cases", key)
-        self.assertEqual((listed["open"], listed["continues"]), (fresh, None), "the case picked is deleted: the newest, not picked")
+        self.assertEqual((listed["open"], listed["continues"]), (fresh, fresh), "the case open is deleted: the newest")
         await events.close()
+
+    async def test_start_support_makes_a_case_only_when_there_is_none(self):
+        key = await self.member()
+        ws = await self.capture("/ws/text", key)
+        cid = (await ws.receive_json())["case_id"]
+        await ws.close()
+        while (await self.call("GET", "/api/cases", key))["recording"] is not None:
+            await asyncio.sleep(0.01)
+        listed = await self.call("GET", "/api/cases", key)
+        self.assertEqual(([c["id"] for c in listed["cases"]], listed["continues"]), ([cid], cid))
+        ws = await self.capture("/ws/text", key)
+        self.assertEqual((await ws.receive_json())["case_id"], cid, "the empty case is continued, not left behind")
+        await ws.close()
 
     async def test_delete_case_still_works(self):
         key = await self.member()
@@ -1737,10 +1767,10 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse((await wait("recording"))["listening"])
                 self.assertFalse(await listening())
                 self.assertIsNone((await self.call("GET", "/api/cases", key))["recording"])
-                # Support can start again at once, while the old call delivers its last words.
+                # Support can start again at once, while the old call delivers its last words. It goes on in the
+                # same case: Start support makes no new one.
                 again = await self.capture(path, key)
-                new = (await again.receive_json())["case_id"]
-                self.assertNotEqual(new, cid)
+                self.assertEqual((await again.receive_json())["case_id"], cid)
                 await wait("recording")
                 busy.set()
                 if last:
@@ -2034,8 +2064,10 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
                 await ws.send_json({"type": "final", "text": "How are you?", "boundary": True})
                 while received[-1]["type"] != "answer_done":
                     received.append(await events.receive_json(timeout=0.5))
-                self.assertEqual([e["type"] for e in received],
-                                 ["state", "recording", "partial", "partial", "question", "answer_delta", "answer_done"])
+                # The first Start support makes the account's first case (its state); the next one continues it.
+                first = query == "client=extension"
+                self.assertEqual([e["type"] for e in received], ["state"] * first +
+                                 ["recording", "partial", "partial", "question", "answer_delta", "answer_done"])
                 self.assertEqual([e["text"] for e in received if e["type"] == "partial"], ["How", "How are"])
                 await ws.close()
                 self.assertFalse((await events.receive_json(timeout=1))["listening"])

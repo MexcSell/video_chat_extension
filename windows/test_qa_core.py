@@ -93,8 +93,7 @@ class Conversations(unittest.TestCase):
         self.assertEqual(qa_core.case_choice({"id": 5, "created": when, "turns": 0}).count("·"), 1)
         self.assertTrue(qa_core.case_choice({"id": 5, "created": when}, continues=5).endswith(" · Start support continues it"))
         self.assertTrue(qa_core.case_choice({"id": 5, "created": when}, recording=6, continues=5).endswith(":03"))
-        self.assertTrue(qa_core.case_choice({"id": 5, "created": when}, tag="Start support begins a new case")
-                        .endswith(" · Start support begins a new case"))
+        self.assertFalse(qa_core.case_choice({"id": 5, "created": when}).endswith("it"), "no tag for another case")
         # Support running in another case than the one shown is still heard; its other events are not.
         c = Conversation()
         c.apply({"type": "state", "case_id": 2, "items": []})

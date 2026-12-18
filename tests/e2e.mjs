@@ -286,7 +286,6 @@ async function main() {
   // The overlay's panel, driven through the service.
   const panel = await context.newPage();
   await panel.goto(`chrome-extension://${id}/panel.html`);
-  await popup.evaluate(() => chrome.storage.local.set({ method: 1 }));   // Method 1: the list of questions and answers.
   const rows = () => panel.locator(".row:not(.partial)").evaluateAll((all) => all.map((row) => ({
     question: row.querySelector(".q").textContent, answer: row.querySelector(".a").textContent,
     done: !row.querySelector(".a").matches(".live, .err") })));
@@ -421,8 +420,8 @@ async function main() {
   await picker.selectOption(String(earlier));
   await until(async () => (await casesNow()).continues === earlier, "the picked case to be opened for the account");
   await panel.waitForFunction((id) => document.querySelector("div").shadowRoot.querySelector(".msg").textContent ===
-    `Case ${id} is open. Start support continues it; New starts a fresh case.`, earlier, { timeout: 10000 });
-  await popup.waitForFunction((id) => document.querySelector("#continues").textContent.startsWith(`Start support continues Case ${id}.`),
+    `Case ${id} is open. Start support continues it.`, earlier, { timeout: 10000 });
+  await popup.waitForFunction((id) => document.querySelector("#continues").textContent.startsWith(`Start support continues Case ${id},`),
     earlier, { timeout: 20000 });
   const before = (await casesNow()).cases.length;
   await triggerOnCall();
@@ -436,10 +435,19 @@ async function main() {
   await popup.click("#start");
   await popup.waitForFunction(() => document.querySelector("#start").textContent === "Start support", null, { timeout: 20000 });
   await until(async () => !(await status()).capturing, "capture to stop");
+  // Started again with nothing picked: it goes on in the same case, every time.
+  await triggerOnCall();
+  await startSupport(popup, "luca-pw");
+  await popup.waitForFunction(() => /^Listening to this tab/.test(document.querySelector("#msg").textContent), null, { timeout: 60000 });
+  const again = await casesNow();
+  assert.deepEqual([again.recording, again.cases.length], [earlier, before], "Start support again: the same case, no new one");
+  await popup.click("#start");
+  await popup.waitForFunction(() => document.querySelector("#start").textContent === "Start support", null, { timeout: 20000 });
+  await until(async () => !(await status()).capturing, "capture to stop");
   await panel.click(".cases .new");   // New: a fresh case, which the next Start support goes on in.
   await until(async () => { const now = await casesNow(); return now.continues !== earlier && now.continues === now.open; },
     "New to open a fresh case");
-  step("  picked Case " + earlier + " → Start support recorded in it; New opened a fresh case");
+  step("  picked Case " + earlier + " → Start support recorded in it, twice; New opened a fresh case");
 
   // ---- 7. Real audio: needs a window ----
   if (headed) {
@@ -534,8 +542,7 @@ async function main() {
     await stopCapture();
     await clearCase();
 
-    step("Method 2 with the server's own events: what is said shows in the question view, Generate Answer answers it");
-    await popup.evaluate(() => chrome.storage.local.set({ method: 2 }));
+    step("The server's own events: what is said shows in the question view, Generate Answer answers it");
     await startCapture();
     const inPanel = (fn) => panel.waitForFunction(fn, null, { timeout: 60000, polling: 50 });
     await inPanel(() => { const p = document.querySelector("div").shadowRoot.querySelector(".panel");
@@ -547,8 +554,6 @@ async function main() {
     step("  the answer showed under its question");
     await stopCapture();
     await clearCase();
-    await popup.evaluate(() => chrome.storage.local.set({ method: 1 }));
-    await panel.waitForFunction(() => !document.querySelector("div").shadowRoot.querySelector(".panel").classList.contains("method2"));
     await popup.selectOption("#mode", "manual");
   } else step("Real tab audio → transcription → answers skipped: run with --headed (xvfb-run -a node e2e.mjs --headed)");
 

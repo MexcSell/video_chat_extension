@@ -5,14 +5,13 @@ let me, ws, signup = false;
 const stored = key => { try { return localStorage.getItem(key); } catch { return null; } };
 const panel = VCPanel.create({
   root: $("panel").attachShadow({mode: "open"}), mode: "embedded", theme: stored("vca.theme") || "dark",
-  method: +stored("vca.method") || 2, spacing: stored("vca.spacing"), hideConversation: stored("vca.hideConversation") === "1",
+  spacing: stored("vca.spacing"), hideConversation: stored("vca.hideConversation") === "1",
   rail: +stored("vca.rail") || null,
   autoFit: stored("vca.autoFit") !== "0", captureArea: stored("vca.captureArea"), questionSize: +stored("vca.questionSize") || null,
   textSize: (() => { try { return JSON.parse(stored("vca.textSize") || "null"); } catch { return null; } })(),
   onChange: p => {
     try {
       if (p.theme) localStorage.setItem("vca.theme", p.theme);
-      if (p.method) localStorage.setItem("vca.method", p.method);
       if (p.textSize) localStorage.setItem("vca.textSize", JSON.stringify(p.textSize));
       if (p.spacing != null) localStorage.setItem("vca.spacing", p.spacing);
       if (p.rail) localStorage.setItem("vca.rail", p.rail);
@@ -45,6 +44,10 @@ const panel = VCPanel.create({
   onCase: id => api("/api/cases/" + id),
   onOpenCase: async id => actAs ? {state: await api("/api/cases/" + id)} : api("/api/cases/" + id + "/open", "POST"),
   onClear: case_id => api("/api/cases/" + case_id, "DELETE"),
+  // The account's answer settings, in Settings as in every window: they apply to the account viewed with View as.
+  onMode: mode => api("/api/mode", "PUT", {mode}),
+  onSentences: sentences => api("/api/sentences", "PUT", {sentences}),
+  onEffort: effort => api("/api/effort", "PUT", {effort}),
 });
 
 function message(id, text = "", error = false) {
@@ -55,7 +58,7 @@ function message(id, text = "", error = false) {
 // While an administrator is viewing another account, its id. User-scoped calls (cases, ask,
 // typing, generate) carry ?as=<id> so the server runs them as that account; admin and self calls do not.
 let actAs = null;
-const userScoped = path => /^\/api\/(cases|ask|insert|type|generate|clear|sentences|mode|attachments|capture)(\/|\?|$)/.test(path);
+const userScoped = path => /^\/api\/(cases|ask|insert|type|generate|clear|sentences|effort|mode|attachments|capture)(\/|\?|$)/.test(path);
 // A file for the question box, as multipart/form-data.
 async function upload(path, form) {
   if (actAs && userScoped(path)) path += (path.includes("?") ? "&" : "?") + "as=" + actAs;
@@ -540,37 +543,10 @@ document.addEventListener("keydown", e => {
   else if (e.key === "Escape") panel.stopTyping();
 }, true);   // Capture: the question box keeps its keys from the page, and F8 is pressed there most of all.
 
-// How many sentences an answer has: the account's own setting, the same in the extension and the Q&A window.
-$("sentences").onchange = async () => {
-  const sentences = +$("sentences").value;
-  $("sentences").disabled = true;
-  message("qaMsg");
-  try {
-    await api("/api/sentences", "PUT", {sentences});
-    me.sentences = sentences;
-    message("qaMsg", "Answers have " + sentences + " sentence" + (sentences > 1 ? "s" : "") + " from the next one on.");
-  } catch (err) { $("sentences").value = String(me.sentences ?? 3); message("qaMsg", err.message, true); }
-  finally { $("sentences").disabled = false; }
-};
-
-// How deeply the model thinks before answering: the account's own setting, used everywhere its answers run.
-const EFFORT_LABEL = {low: "Low — no thinking, fastest", medium: "Medium", high: "High"};
-$("effort").onchange = async () => {
-  const effort = $("effort").value;
-  $("effort").disabled = true;
-  message("qaMsg");
-  try {
-    await api("/api/effort", "PUT", {effort});
-    me.effort = effort;
-    message("qaMsg", "Depth of thinking is now " + (EFFORT_LABEL[effort] || effort) + " from the next answer on.");
-  } catch (err) { $("effort").value = me.effort ?? "low"; message("qaMsg", err.message, true); }
-  finally { $("effort").disabled = false; }
-};
-
 async function eventUpdate(ev) {
   if (ev.mode) me.mode = ev.mode;
-  if (Number.isInteger(ev.sentences)) { me.sentences = ev.sentences; $("sentences").value = String(ev.sentences); }
-  if (ev.effort) { me.effort = ev.effort; $("effort").value = ev.effort; }
+  if (Number.isInteger(ev.sentences)) me.sentences = ev.sentences;
+  if (ev.effort) me.effort = ev.effort;
   if (ev.type === "state") panel.handle({...ev, mode: me.mode});
   else if (ev.type === "knowledge") await refreshLessons();
   else panel.handle(ev);   // The panel keeps its Video chat case list up to date from these.
@@ -904,8 +880,6 @@ async function refreshUsers(force) {
   $("identity").hidden = $("workspace").hidden = false;
   $("who").textContent = me.username;
   $("downloadMine").hidden = !!me.operator;   // An operator's build comes from the administrator.
-  $("sentences").value = String(me.sentences ?? 3);
-  $("effort").value = me.effort ?? "low";
   minimizers();
   connect();
   refreshLessons().catch(() => {

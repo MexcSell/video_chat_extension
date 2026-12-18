@@ -2,20 +2,19 @@
  * overlay (content.js), the pop-out window (panel.html), the desktop window (window-helper), the server's own Q&A
  * window (/panel) and the website's Home page (console.js).
  *
- *   const p = VCPanel.create({ root, mode, rect, split, opacity, ... });   // mode: overlay | window | embedded
+ *   const p = VCPanel.create({ root, mode, rect, opacity, ... });   // mode: overlay | window | embedded
  *   p.handle(serverEvent)   // state | question | partial | draft | recording | answer_delta | answer_done | answer_error | typing_done
  *
- * Optional: theme ("dark" | "light"), method (2: the question and its answer with the conversation beside them; 1: a
- * list, side by side), textSize ({1: px, 2: px}, the text of each layout), spacing (px between the question, the
+ * One layout everywhere, as the Windows program: the question and its answer, with the conversation beside them.
+ * Optional: theme ("dark" | "light"), textSize ({2: px}, the text of the questions and answers), spacing (px between the question, the
  * answer and the conversation's entries), hideConversation (historyHidden is the same), rail (the
  * conversation's width, % of the panel; the divider beside it sets it), autoFit (true unless false: the question view
  * has the room while the other person speaks and while the question waits, then one line once its answer comes), questionSize (% for the question above the line
- * between it and the answer, without autoFit or once the line is dragged), layoutChoice: false (always the question and
- * answer layout, with no Layout in Settings), and what the buttons do: onAsk(text,
- * case_id), onType(text) types the box's text like a person (F8; null stops), onInsert(text, case_id), onGenerate(case_id)
+ * between it and the answer, without autoFit or once the line is dragged), and what the buttons do: onAsk(text,
+ * case_id), onMode(mode), onEffort(effort) (Answer generation and Depth of thinking, in Settings), onType(text) types the box's text like a person (F8; null stops), onInsert(text, case_id), onGenerate(case_id)
  * (F9), onNew(), onClear(case_id), onCases() lists the account's cases ({cases, recording, open, continues}, as GET
  * /api/cases) for the Video chat case picker, onCase(id) is one case's state (shown in this panel only), onOpenCase(id)
- * opens it for the whole account (every window shows it and the next Start support continues it; it may answer
+ * opens it for the whole account (every window shows it and Start support continues it; it may answer
  * {state} to show it here only), onSentences(n), onDraft(text) hears the box as it is typed, onAttach(file, name) puts
  * a picture, recording or video in the box ({id, kind, name}), onDetach(id) takes one out again, onCapture(kind, action,
  * run, area) captures the terminal's screen ("image") or records its sound ("audio") or screen ("video"), of one
@@ -50,7 +49,7 @@
 .panel{position:fixed;display:flex;flex-direction:column;overflow:hidden;container-type:inline-size;
   --bg:#1b222b;--rail-bg:#151c23;--ink:#edf1f3;--muted:#9fb0c0;--accent:#b2e887;--question:#8cc9c1;--code-bg:#273140;
   --edge:#33404c;--err:#ff8c8c;--entry:#10151b;--btn:#2a3542;--btn-hover:#3a4a5c;--on:#3b6fb6;--live:#e05d50;--ok:#4caf7d;
-  --thumb:#5d6e80;--gap:12px;--rail:clamp(170px,28%,320px);--split:50%;
+  --thumb:#5d6e80;--gap:12px;--rail:clamp(170px,28%,320px);
   color:var(--ink);background:transparent;border:1px solid rgba(255,255,255,calc(.18*var(--alpha,1)));border-radius:8px;
   font:13px/1.4 "Segoe UI",system-ui,-apple-system,Roboto,sans-serif;box-shadow:0 8px 30px rgba(0,0,0,calc(.45*var(--alpha,1)));
   user-select:none;-webkit-user-select:none;cursor:move}
@@ -79,7 +78,6 @@
 .bar .state{flex:1;min-width:0;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .bar .btns{flex:none;display:flex;gap:6px}
 .bar .history-toggle{display:none}
-.panel.method1 .bar [data-a="conv"]{display:none}
 /* The case: which conversation is open, and what can be done with it. Delete case stands apart on the right. */
 .cases{flex:none;display:flex;align-items:center;gap:6px;padding:0 8px 6px;background:var(--rail-bg)}
 .cases .case{font-weight:700;color:var(--muted);margin-right:4px;white-space:nowrap}
@@ -143,25 +141,14 @@
 .row .a{padding:0 4px 0 14px;overflow-wrap:anywhere}
 .row .a:empty:not(.live){display:none}
 .row pre.answer-code{white-space:pre-wrap;overflow-x:hidden;overflow-wrap:anywhere}   /* The narrow conversation wraps code. */
-.row.partial{display:none}
 .empty{padding:4px;color:var(--muted)}
 /* Conversation hidden: the answer takes the whole width. */
 .panel.history-hidden .body{grid-template-columns:minmax(0,1fr)}
 .panel.history-hidden .scroll{display:none}
-/* Layout "List" (method 1): every question and its answer side by side, in the text size of that layout. */
 .split{display:none;position:absolute;top:0;bottom:0;width:11px;margin-left:-5px;cursor:col-resize;z-index:2}
 /* Question and answer: the divider at the conversation's edge sets its width, as the Windows program's sash. */
 .panel.method2:not(.history-hidden) .split{display:block;left:calc(100% - var(--rail))}
 .panel.method2 .split::after{left:2px;width:5px;background:transparent}
-.panel.method1 .body{display:block}
-.panel.method1 .m2{display:none}
-.panel.method1 .scroll,.panel.method1.history-hidden .scroll{display:block;position:absolute;inset:0;padding:0;border:0;font-size:var(--fs1,15px)}
-.panel.method1 .history-title{display:none}
-.panel.method1 .row{display:grid;grid-template-columns:var(--split) 1fr;margin:0;border-bottom:1px solid var(--edge)}
-.panel.method1 .row .q,.panel.method1 .row .a{margin:0;padding:calc(var(--gap) / 2 + 2px) 12px;border-radius:0;cursor:inherit;text-decoration:none}
-.panel.method1 .row.partial{display:grid}
-.panel.method1 .row.partial .q{font-style:italic;color:var(--muted)}
-.panel.method1 .split{display:block;left:var(--split)}
 .split::after{content:"";position:absolute;left:5px;top:0;bottom:0;width:1px;background:var(--edge)}
 .split:hover::after{background:var(--on);width:2px;left:4px}
 .panel.method2 .split:hover::after{background:var(--on);width:5px;left:2px}
@@ -240,6 +227,9 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
   const MIN_ALPHA = 0.2;     // Transparency stops at 80 %, as in the Windows program: the window can always be found.
   const SPACING = [0, 40, 12];   // Spacing: min, max, default (px).
   const MAX_SENTENCES = 30;   // The most sentences an answer can have (the service device checks the same).
+  // Settings that belong to the account, as the Windows app names them.
+  const MODES = { current: "Current method · short pause", paragraph: "Sentence / paragraph · longer pause", manual: "Manual · Generate Answer button" };
+  const EFFORTS = { low: "Low · fastest", medium: "Medium", high: "High" };
   const clamp = (v, a, b) => Math.min(Math.max(v, a), b);
 
   // The model emits a small Markdown subset, and an answer put in with Insert may hold fenced code (```).
@@ -320,7 +310,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     const style = document.createElement("style");
     style.textContent = CSS;
     const el = document.createElement("div");
-    el.className = "panel " + mode;
+    el.className = "panel method2 " + mode;
     const barButton = (a, text, title, extra = "") => `<button type="button" data-a="${a}" title="${title}"${extra}>${text}</button>`;
     el.innerHTML = `
       <div class="bar">
@@ -328,14 +318,14 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
         <button type="button" class="history-toggle" data-a="history" aria-expanded="false">History</button>
         <div class="btns">
           ${barButton("conv", "Hide conversation", "Hide the list of earlier questions and answers beside the answer", ' aria-pressed="false"')}
-          ${barButton("settings", "Settings", "Theme, answer length and layout", ' aria-expanded="false"')}
+          ${barButton("settings", "Settings", "How answers are made, the theme and the capture", ' aria-expanded="false"')}
           ${mode === "overlay" ? barButton("min", "–", "Minimize") : ""}
           ${mode === "overlay" && o.onPopout ? barButton("pop", "Pop out", "Open Questions &amp; answers in its own window") : ""}
           ${o.onClose ? barButton("close", mode === "overlay" ? "Hide" : "Close", mode === "overlay" ? "Hide the panel" : "Close the window") : ""}
         </div>
       </div>
       <div class="cases"><span class="case">New case</span><label class="pick" hidden
-        title="Pick a case to see it again. Opened, it shows in every window, and Start support continues it (New starts a fresh one). While support runs, a case picked is only shown here.">Video chat case<select
+        title="Start support continues the case open here; it makes no new case. Pick another case to open it in every window. While support runs, a case picked is only shown here.">Video chat case<select
         aria-label="Video chat case"></select></label><button type="button" class="save"
         title="Save the questions and answers as a text file" disabled>Save as text</button><button type="button" class="new"
         title="Start a new conversation">New</button><button type="button" class="del" data-a="clear"
@@ -343,19 +333,23 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       <div class="look tone">
         ${embedded ? "" : `<label class="alpha" title="0 %: solid. Up to 80 %: what is behind shows through, text and all.">Transparency
           <input type="range" min="0" max="${Math.round((1 - MIN_ALPHA) * 100)}" step="1" aria-label="Transparency"><output></output></label>`}
-        <label class="size" title="The text of the questions and answers, in this layout. It never shrinks; what does not fit scrolls.">Text size
+        <label class="size" title="The text of the questions and answers. It never shrinks; what does not fit scrolls.">Text size
           <input type="range" step="1" aria-label="Text size"><output></output></label>
         <label class="space" title="The space between the question, its answer, and the questions and answers of the conversation.">Spacing
           <input type="range" min="${SPACING[0]}" max="${SPACING[1]}" step="1" aria-label="Spacing"><output></output></label>
         ${embedded ? "" : `<label class="sel" title="On: select and copy text. Off: drag anywhere to move the window."><input type="checkbox"> Select text</label>`}
       </div>
       <div class="look settings" hidden>
-        <label>Theme <select class="theme" aria-label="Theme"><option value="dark">dark</option><option value="light">light</option></select></label>
+        ${o.onMode ? `<label title="When an answer is made: after a short pause, after a longer pause at the end of a sentence or paragraph, or only with Generate Answer. It applies to your account, in every window.">Answer generation
+          <select class="amode" aria-label="Answer generation">${Object.entries(MODES).map(([value, label]) =>
+            `<option value="${value}">${label}</option>`).join("")}</select></label>` : ""}
         ${o.onSentences ? `<label title="How many sentences an answer has. It applies to your account, in every window.">Answer length
           <select class="sentences" aria-label="Sentences in an answer">${Array.from({ length: MAX_SENTENCES }, (_, i) =>
             `<option value="${i + 1}">${i + 1} sentence${i ? "s" : ""}</option>`).join("")}</select></label>` : ""}
-        ${o.layoutChoice === false ? "" : `<label title="How the questions and answers are laid out.">Layout <select class="layout" aria-label="Layout">
-          <option value="2">Question and answer</option><option value="1">List, side by side</option></select></label>`}
+        ${o.onEffort ? `<label title="How deeply the model thinks before answering. Low is fastest and answers at once, with no thinking. It applies to your account, in every window.">Depth of thinking
+          <select class="effort" aria-label="Depth of thinking">${Object.entries(EFFORTS).map(([value, label]) =>
+            `<option value="${value}">${label}</option>`).join("")}</select></label>` : ""}
+        <label>Theme <select class="theme" aria-label="Theme"><option value="dark">dark</option><option value="light">light</option></select></label>
         ${o.onCapture ? `<label class="carea" title="What Capture-Image and Capture-Video take. One program: Chrome offers only program windows and tabs to share (the Windows app takes the program last used). Entire screen: everything on a screen.">Capture
           <select aria-label="Capture"><option value="window">One program</option><option value="screen">Entire screen</option></select></label>` : ""}
         <label class="autofit" title="On: the question has the room while the other person speaks and until its answer comes; then the question is one line and the answer has the rest. Dragging the line keeps it there until the next change. Off: the line stays where it is put."><input type="checkbox"> Fit question and answer automatically</label>
@@ -392,7 +386,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
 
     const scroll = $(".scroll");
     const rows = new Map();   // id -> { row, a, turn }
-    let partialRow = null, caseId = null, draft = "", partial = "", answerMode = "current";
+    let caseId = null, draft = "", partial = "", answerMode = "current";
     let connected = false, listening = false;
     const dot = $(".bar .dot"), stateText = $(".bar .state");
     function showState() {
@@ -412,9 +406,9 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     picker.hidden = !o.onCases; caseLabel.hidden = !!o.onCases;
     let caseList = { cases: [] }, listVersion = 0, listTimer = null, drawnFor;
     const when = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
-    // Each case says when it began and how many questions it has; the one support listens in, or the one the next
-    // Start support continues. A case shown but not continued (nothing picked, or viewed here while support ran) says
-    // what Start support does instead, and picking it from the list opens it.
+    // Each case says when it began and how many questions it has; the one support listens in, or the one Start support
+    // continues: the account's open case. A case shown here only (viewed while support ran, or with View as) says
+    // which case Start support continues instead, and picking it from the list opens it.
     const SHOWN_HERE = "Support goes on in its own case.";
     const caseText = (c, tag) => ["Case " + c.id, when.format(new Date(c.created * 1000)),
       c.turns ? c.turns + (c.turns === 1 ? " question" : " questions") : "", tag].filter(Boolean).join(" · ");
@@ -427,9 +421,8 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       let value = caseId == null ? "" : String(caseId);
       if (caseId == null) options.unshift(new Option("New case", ""));
       else if (!shown) options.unshift(new Option("Case " + caseId, caseId));
-      else if (o.onOpenCase && !listening && recording == null && continues !== caseId) {
-        options.unshift(new Option(caseText(shown, continues != null ? `Start support continues Case ${continues}`
-          : "Start support begins a new case"), ""));
+      else if (o.onOpenCase && !listening && recording == null && continues != null && continues !== caseId) {
+        options.unshift(new Option(caseText(shown, `Start support continues Case ${continues}`), ""));
         value = "";
       }
       pickBox.replaceChildren(...options);
@@ -447,12 +440,12 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       } catch { /* The list stays as it was; the next event refreshes it. */ }
     }
     const casesSoon = () => { clearTimeout(listTimer); listTimer = setTimeout(refreshCases, 250); };
-    // Picked: opened for the whole account (every window, and the next Start support continues it). While support runs
+    // Picked: opened for the whole account (every window, and Start support continues it). While support runs
     // it is only shown here, and the live case's events wait until it is picked again; once support stops, it can be
     // picked again to open it.
     pickBox.onchange = async () => {
       const id = Number(pickBox.value);
-      // The case on screen, picked again: opened, unless the next Start support continues it already.
+      // The case on screen, picked again: opened, unless Start support continues it already.
       if (!id || (id === caseId && (listening || !o.onOpenCase || caseList.continues === id))) return;
       status("");
       try {
@@ -462,7 +455,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
         if (result.state) {
           handle({ ...result.state, type: "state", listening });
           status(listening ? `Case ${id} is shown here. ${SHOWN_HERE}` : `Case ${id} is shown in this window only.`);
-        } else status(`Case ${id} is open. Start support continues it; New starts a fresh case.`);
+        } else status(`Case ${id} is open. Start support continues it.`);
       } catch (err) { status(err.message, true); drawCases(); }
     };
     askForm.hidden = !o.onAsk && !o.onType && !o.onInsert;
@@ -761,7 +754,6 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     }
     if (mode === "window") window.addEventListener("keydown", onKey, true);
     let rect = Object.assign({ x: null, y: null, w: 760, h: 420 }, o.rect || {});
-    let split;
     const emit = (patch) => o.onChange && o.onChange(patch);
 
     let minimized = false;
@@ -775,11 +767,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       rect.y = clamp(rect.y, 0, vh - 38);
       Object.assign(el.style, { left: rect.x + "px", top: rect.y + "px", width: rect.w + "px", height: minimized ? "40px" : rect.h + "px" });
     }
-    function setSplit(value) {
-      split = clamp(Number.isFinite(value) ? value : 50, 12, 88);
-      el.style.setProperty("--split", split + "%");
-    }
-    // The conversation's width, as a % of the panel. Until it is set, the layout's own width.
+    // The conversation's width, as a % of the panel. Until it is set, its own width.
     let rail = null;
     function setRail(value) {
       value = Number(value);
@@ -835,8 +823,6 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       spaceRange.value = String(spacing); spaceOut.textContent = spacing + " px";
     }
     spaceRange.addEventListener("input", () => { setSpacing(+spaceRange.value); emit({ spacing }); });
-    const layoutPick = $(".settings .layout");
-    layoutPick?.addEventListener("change", () => { setMethod(+layoutPick.value); emit({ method }); });
 
     // ---- the question in view and its answer; the conversation ----
     const m2 = $(".m2"), label = m2.querySelector(".head .label"), back = m2.querySelector(".latest");
@@ -858,17 +844,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       convButton.title = (hidden ? "Show" : "Hide") + " the list of earlier questions and answers beside the answer";
       if (hidden) showHistory(false);
     }
-    let method = 2;
     const said = () => [draft, partial].filter(Boolean).join(" ");
-    function setMethod(m) {
-      method = o.layoutChoice !== false && +m === 1 ? 1 : 2;
-      el.classList.toggle("method1", method === 1);
-      el.classList.toggle("method2", method === 2);
-      if (layoutPick) layoutPick.value = String(method);
-      if (method === 1) scroll.scrollTop = scroll.scrollHeight;
-      setTextSize(textSize);
-      render2();
-    }
     back.onclick = () => { reviewed = null; render2(); };
 
     // ---- the line between the question and its answer ----
@@ -925,7 +901,6 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     // A question picked in the conversation takes their place until Back to the latest.
     function render2() {
       for (const r of rows.values()) r.row.classList.toggle("picked", r.turn === reviewed);
-      if (method !== 2) return;
       const fit = fitState();
       for (const f of ["question", "answer", "line"]) el.classList.toggle("fit-" + f, fit === f);
       const now = !reviewed && view === "said" ? said() : "";   // Their words, in place of the question.
@@ -957,22 +932,21 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       answerId = current.id;
     }
 
-    // Text size of the questions and answers, one for each layout. It is never made smaller to fit.
-    const TEXT = { 1: [12, 32, 15], 2: [12, 40, 20] };   // min, max, default (px)
-    let textSize = { 1: TEXT[1][2], 2: TEXT[2][2] };
+    // Text size of the questions and answers. It is never made smaller to fit. Kept as {2: px}, the key it has
+    // always had, so a size chosen before stays.
+    const TEXT = [12, 40, 20];   // min, max, default (px)
+    let textSize = TEXT[2];
     const sizeRange = $(".size input"), sizeOut = $(".size output");
+    sizeRange.min = TEXT[0]; sizeRange.max = TEXT[1];
     function setTextSize(sizes) {
-      for (const m of [1, 2]) {
-        const v = Math.round(Number(sizes?.[m]));
-        textSize[m] = Number.isFinite(v) ? clamp(v, TEXT[m][0], TEXT[m][1]) : textSize[m];
-        el.style.setProperty("--fs" + m, textSize[m] + "px");
-      }
-      sizeRange.min = TEXT[method][0]; sizeRange.max = TEXT[method][1];
-      sizeRange.value = textSize[method]; sizeOut.textContent = textSize[method] + " px";
+      const v = Math.round(Number(sizes?.[2]));
+      if (Number.isFinite(v)) textSize = clamp(v, TEXT[0], TEXT[1]);
+      el.style.setProperty("--fs2", textSize + "px");
+      sizeRange.value = textSize; sizeOut.textContent = textSize + " px";
     }
     sizeRange.addEventListener("input", () => {
-      setTextSize({ ...textSize, [method]: +sizeRange.value });
-      emit({ textSize: { ...textSize } });
+      setTextSize({ 2: +sizeRange.value });
+      emit({ textSize: { 2: textSize } });
     });
 
     // How many sentences an answer has: the account's own setting, kept on the service device.
@@ -992,10 +966,35 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       } catch (err) { status(err.message, true); showSentences(sentences); }
     });
 
-    applyRect(); setSplit(o.split); setOpacity(o.opacity == null ? 0.85 : o.opacity); setTheme(o.theme);
-    setTextSize(o.textSize); setSpacing(o.spacing); showSentences(3); setHistoryHidden(!!(o.hideConversation ?? o.historyHidden)); setRail(o.rail);
+    // Answer generation and Depth of thinking: the account's own settings too. A change refused (Answer generation
+    // while support runs) puts the choice back.
+    const modePick = $(".settings .amode"), effortPick = $(".settings .effort");
+    let effort = "low";
+    const showMode = m => { if (modePick && MODES[m]) modePick.value = m; };
+    const showEffort = e => { if (EFFORTS[e]) effort = e; if (effortPick) effortPick.value = effort; };
+    modePick?.addEventListener("change", async () => {
+      const m = modePick.value;
+      status("");
+      try {
+        const result = await o.onMode(m);
+        if (!result || result.error) throw new Error(result?.error || "Connection lost");
+        answerMode = m; updateFooter();
+      } catch (err) { status(err.message, true); showMode(answerMode); }
+    });
+    effortPick?.addEventListener("change", async () => {
+      const e = effortPick.value;
+      status("");
+      try {
+        const result = await o.onEffort(e);
+        if (!result || result.error) throw new Error(result?.error || "Connection lost");
+        effort = e;
+      } catch (err) { status(err.message, true); showEffort(effort); }
+    });
+
+    applyRect(); setOpacity(o.opacity == null ? 0.85 : o.opacity); setTheme(o.theme);
+    setTextSize(o.textSize); setSpacing(o.spacing); showSentences(3); showMode(answerMode); showEffort(effort); setHistoryHidden(!!(o.hideConversation ?? o.historyHidden)); setRail(o.rail);
     setQuestionSize(o.questionSize); autoFit = o.autoFit !== false; autoFitBox.checked = autoFit;
-    setMethod(o.method ?? 2); showState(); grow();
+    render2(); showState(); grow();
     if (mode === "overlay") window.addEventListener("resize", applyRect);
     // A small panel keeps its room for the answer: Transparency, Text size and Spacing move under Settings.
     const fit = new ResizeObserver(() => {
@@ -1017,7 +1016,6 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       q.type = "button"; q.className = "q"; q.textContent = turn.question;
       q.title = "Show this question and its answer";
       q.onclick = () => {
-        if (method !== 2) return;
         reviewed = turn === latest ? null : turn;
         showHistory(false);
         render2();
@@ -1026,14 +1024,14 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       renderAnswer(a, turn.answer, turn.error);
       if (!it.done && !it.error) a.classList.add("live");
       row.append(q, a);
-      if (partialRow) scroll.insertBefore(row, partialRow); else scroll.append(row);
+      scroll.append(row);
       rows.set(it.id, { row, a, turn });
       save.disabled = false;
       stick(was);
       return turn;
     }
     function showEmpty() {
-      if (!rows.size && !partialRow && !scroll.querySelector(".empty")) {
+      if (!rows.size && !scroll.querySelector(".empty")) {
         const d = document.createElement("div");
         d.className = "empty"; d.textContent = "No questions yet.";
         scroll.append(d);
@@ -1043,7 +1041,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       const title = document.createElement("h3");
       title.className = "history-title"; title.textContent = "Conversation";
       scroll.replaceChildren(title);
-      rows.clear(); partialRow = null; showEmpty();
+      rows.clear(); showEmpty();
       save.disabled = true;
     }
     reset();
@@ -1065,8 +1063,9 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
         return;
       }
       if (ev.type !== "state" && ev.case_id != null && ev.case_id !== caseId) return;
-      if (ev.mode) answerMode = ev.mode;
+      if (ev.mode) { answerMode = ev.mode; showMode(ev.mode); }
       if (ev.sentences) showSentences(ev.sentences);
+      if (ev.effort) showEffort(ev.effort);
       const was = nearBottom();
       switch (ev.type) {
         case "state": {
@@ -1084,10 +1083,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
         }
         case "question":
           reviewed = null;   // A question asked brings its answer into view.
-          if (!ev.keep_draft) {
-            draft = partial = "";
-            if (partialRow) { partialRow.remove(); partialRow = null; }
-          }
+          if (!ev.keep_draft) draft = partial = "";
           latest = addRow({ id: ev.id, question: ev.text });
           setView("question"); held = false;
           break;
@@ -1098,17 +1094,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
           else partial = ev.text || "";
           newWords(before);
         }
-          if (!draft && !partial) { partialRow?.remove(); partialRow = null; showEmpty(); break; }
-          scroll.querySelector(".empty")?.remove();
-          if (!partialRow) {   // Shown in the List layout; the other shows it in the question view.
-            partialRow = document.createElement("div");
-            partialRow.className = "row partial";
-            partialRow.innerHTML = '<div class="q"></div><div class="a"></div>';
-            scroll.append(partialRow);
-          }
-          partialRow.firstChild.textContent = said();
-          stick(was);
-          break;
+          break;   // Their words show in the question view (render2).
         case "answer_delta": {
           const r = rows.get(ev.id);
           if (r) {
@@ -1228,7 +1214,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       h.addEventListener("pointercancel", end);
     });
 
-    // ---- the divider: between questions and answers in the List layout; at the conversation's edge in the other ----
+    // ---- the divider at the conversation's edge: it sets the conversation's width ----
     const sp = $(".split");
     let sd = null;
     sp.addEventListener("pointerdown", (e) => {
@@ -1239,14 +1225,14 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     sp.addEventListener("pointermove", (e) => {
       if (!sd) return;
       const at = ((e.clientX - sd.left) / sd.width) * 100;
-      if (method === 2) setRail(100 - at); else setSplit(at);
+      setRail(100 - at);
     });
-    const endSplit = () => { if (sd) emit(method === 2 ? { rail } : { split }); sd = null; };
+    const endSplit = () => { if (sd) emit({ rail }); sd = null; };
     sp.addEventListener("pointerup", endSplit);
     sp.addEventListener("pointercancel", endSplit);
 
     return {
-      handle, setOpacity, setTheme, setMethod, setTextSize, setSpacing, setSplit, setRail, setHistoryHidden, setAutoFit,
+      handle, setOpacity, setTheme, setTextSize, setSpacing, setRail, setHistoryHidden, setAutoFit,
       setQuestionSize, setCaptureArea,
       setConnection(ok) { connected = !!ok; showState(); },
       generate: runGenerate, typeNow, status, el,

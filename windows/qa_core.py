@@ -27,6 +27,12 @@ RECONNECT = 1.5  # Seconds before the event stream connects again after it was l
 MAX_SENTENCES = 30  # The most sentences an answer can have. The service device checks the same.
 MODES = {"current": "Current method · short pause", "paragraph": "Sentence / paragraph · longer pause",
          "manual": "Manual · Generate Answer button"}
+EFFORTS = {"low": "Low · fastest", "medium": "Medium", "high": "High"}  # Depth of thinking, as every window names it.
+
+
+def sentences_label(n):
+    """Answer length, as every window shows it: "1 sentence", "3 sentences"."""
+    return f"{n} sentence{'s' if n != 1 else ''}"
 SETTINGS_FILE = "qa_settings.json"  # Its own file: the translator's settings.json keeps only its own keys.
 DEFAULTS = {
     "server": "", "username": "", "token": "",   # The password is never saved, only the session it starts.
@@ -152,24 +158,24 @@ def conversation_file(case_id, when):
 
 
 # ---- the conversation on screen ----
-def case_choice(case, recording=None, continues=None, tag=""):
+def case_choice(case, recording=None, continues=None):
     """One case in the Video chat case picker, as the web panel lists it: "Case 4 · 18/12/2026 14:03 · 2 questions",
-    then "Listening" for the case support listens in, or "Start support continues it" for the case picked."""
+    then "Listening" for the case support listens in, or "Start support continues it" for the account's open case."""
     turns = case.get("turns") or 0
-    tag = tag or ("Listening" if case["id"] == recording
-                  else "Start support continues it" if recording is None and case["id"] == continues else "")
+    tag = ("Listening" if case["id"] == recording
+           else "Start support continues it" if recording is None and case["id"] == continues else "")
     parts = [f"Case {case['id']}", time.strftime("%x %H:%M", time.localtime(case.get("created") or 0)),
              f"{turns} question{'s' if turns != 1 else ''}" if turns else "", tag]
     return " · ".join(p for p in parts if p)
 
 
 def open_case(client, case_id):
-    """Open an earlier case for the whole account: every window shows it, and the next Start support continues it."""
+    """Open an earlier case for the whole account: every window shows it, and Start support continues it."""
     return client.json("POST", f"/api/cases/{int(case_id)}/open", {})
 
 
 def open_case_state(client):
-    """The account's open case (the one picked, or the newest), as a state event: shown after the one here was
+    """The account's open case (the one picked or made by New, or the newest), as a state event: shown after the one here was
     deleted."""
     open_id = client.json("GET", "/api/cases").get("open")
     if open_id is None:

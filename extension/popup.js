@@ -29,7 +29,7 @@ function gateText() {
   return ["", false];
 }
 
-let continues = null;   // The case the next Start support continues, if one was picked.
+let continues = null;   // The case Start support continues: the one open in Questions & answers.
 async function loadContinues() {
   if (!st.signedIn) return;
   const r = await cmd({ type: "cases" }).catch(() => null);
@@ -52,8 +52,8 @@ function render() {
   $("start").disabled = !st.connected && !st.capturing;
   $("start").textContent = st.capturing ? "Stop support" : "Start support";
   $("start").classList.toggle("on", st.capturing);
-  // An earlier case picked under Video chat case in Questions & answers: Start support goes on with it.
-  $("continues").textContent = continues != null ? "Start support continues Case " + continues + ". New in Questions & answers starts a fresh case." : "";
+  // Start support goes on in the case open in Questions & answers; it makes a new case only when there is none.
+  $("continues").textContent = continues != null ? "Start support continues Case " + continues + ", the case open in Questions & answers." : "";
   $("continues").hidden = !live || !!st.capturing || continues == null;
   $("overlay").disabled = false;
 }

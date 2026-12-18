@@ -18,12 +18,11 @@ new QWebChannel(qt.webChannelTransport, channel => {
     panel = VCPanel.create({
       root: document.querySelector("#panel").attachShadow({ mode: "open" }),
       mode: "window", transparentWindow: true,
-      opacity: settings.opacity ?? 0.85, split: settings.windowSplit, rail: settings.windowRail, theme: settings.theme,
-      method: settings.method ?? 2, textSize: settings.textSize,
+      opacity: settings.opacity ?? 0.85, rail: settings.windowRail, theme: settings.theme,
+      textSize: settings.textSize,
       spacing: settings.spacing, hideConversation: settings.hideConversation,
       autoFit: settings.autoFit, questionSize: settings.questionSize, captureArea: settings.captureArea,
-      onChange: ({ split, rail, ...changed }) => {
-        if (split != null) changed.windowSplit = split;
+      onChange: ({ rail, ...changed }) => {
         if (rail != null) changed.windowRail = rail;
         send({ type: "change", settings: changed });
       },
@@ -43,6 +42,8 @@ new QWebChannel(qt.webChannelTransport, channel => {
       onGenerate: case_id => offscreen({ type: "generate", case_id }),
       onClear: case_id => offscreen({ type: "clear", case_id }),
       onSentences: sentences => offscreen({ type: "sentences", sentences }),
+      onMode: mode => offscreen({ type: "mode", mode }),
+      onEffort: effort => offscreen({ type: "effort", effort }),
       beginMove: () => desktop.move(),
       onClose: () => desktop.close(),
     });
@@ -72,9 +73,7 @@ new QWebChannel(qt.webChannelTransport, channel => {
         if (!panel) break;
         if ("opacity" in settings) panel.setOpacity(settings.opacity ?? 0.85);
         if ("theme" in settings) panel.setTheme(settings.theme);
-        if ("method" in settings) panel.setMethod(settings.method ?? 2);
         if ("textSize" in settings) panel.setTextSize(settings.textSize);
-        if ("windowSplit" in settings) panel.setSplit(settings.windowSplit);
         if ("windowRail" in settings) panel.setRail(settings.windowRail);
         if ("spacing" in settings) panel.setSpacing(settings.spacing);
         if ("hideConversation" in settings) panel.setHistoryHidden(!!settings.hideConversation);

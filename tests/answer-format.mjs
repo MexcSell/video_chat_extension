@@ -133,15 +133,14 @@ try {
   await hide.click();
   assert.ok(Math.abs(await listWidth() - 400) < 3, "the remembered width");
 
-  // The website's window always has the question and answer layout: a List remembered from before is not used, and
-  // Settings has no Layout. Its settings keep the rest.
-  await open({layoutChoice: false, method: 1});
-  assert.ok(await windowPage.evaluate(() => window.win.el.classList.contains("method2")), "the website's layout");
+  // One layout everywhere, as the Windows app: the question and its answer. A List remembered from before is not
+  // used, and Settings has no Layout. Its settings keep the rest.
+  await open({method: 1});
+  assert.ok(await windowPage.evaluate(() => window.win.el.classList.contains("method2")), "the question and answer layout");
   assert.equal(await windowPage.locator(".scroll").isVisible(), true);
-  await windowPage.evaluate(() => window.win.setMethod(1));
-  assert.ok(await windowPage.evaluate(() => window.win.el.classList.contains("method2")), "and it stays so");
+  assert.equal(await windowPage.evaluate(() => typeof window.win.setMethod), "undefined", "no layout to switch to");
   await windowPage.locator('.bar [data-a="settings"]').click();
-  assert.equal(await windowPage.locator(".settings .layout").isVisible(), false, "no Layout choice");
+  assert.equal(await windowPage.locator(".settings .layout").count(), 0, "no Layout choice");
   assert.equal(await windowPage.locator(".settings .theme").isVisible(), true, "Theme is still there");
 
   // The line between the question and its answer, and Fit automatically (on unless switched off): the question view
@@ -312,9 +311,9 @@ try {
   await windowPage.locator(".askf input[type=file]").setInputFiles(Array.from({length: 11}, (_, i) => file(`p${i}.png`, "image/png")));
   assert.equal(await windowPage.locator(".chip").count(), 10);
   assert.equal(await message(), "A question carries at most 10 files.");
-  // Video chat case: the picker lists the account's cases. Picking one opens it for the account (the next Start
-  // support continues it), also the case on screen when nothing was picked. While support runs a pick is only shown
-  // here. The shown case deleted elsewhere gives way to the account's open case.
+  // Video chat case: the picker lists the account's cases. Start support continues the account's open case, the one
+  // on screen; picking another opens it for the account. While support runs a pick is only shown here. The shown case
+  // deleted elsewhere gives way to the account's open case.
   const pickPage = await browser.newPage({ viewport: { width: 1000, height: 500 } });
   await pickPage.setContent('<div style="position:relative;width:1000px;height:500px"><div id="win"></div></div>');
   await pickPage.addScriptTag({path: fileURLToPath(new URL("../extension/panel-ui.js", import.meta.url))});
@@ -322,7 +321,7 @@ try {
     window.calls = [];
     const t = 1765000000, item = (id, q) => ({id, question: q, answer: "Answer to " + q, done: true});
     window.list = {cases: [{id: 3, created: t + 200, turns: 0}, {id: 2, created: t + 100, turns: 1}, {id: 1, created: t, turns: 2}],
-      recording: null, open: 3, continues: null};
+      recording: null, open: 3, continues: 3};
     window.states = {1: {type: "state", case_id: 1, items: [item(1, "First case, first?"), item(2, "First case, second?")], draft: ""},
       2: {type: "state", case_id: 2, items: [item(3, "Second case?")], draft: ""}, 3: {type: "state", case_id: 3, items: [], draft: ""}};
     window.win = VCPanel.create({root: document.querySelector("#win").attachShadow({mode: "open"}), mode: "window", opacity: 1,
@@ -342,39 +341,34 @@ try {
   const pickMessage = () => pickPage.evaluate(() => window.win.el.querySelector(".msg").textContent);
   const pickOptions = () => pick.locator("option").allInnerTexts();
   const optionCount = n => pickPage.waitForFunction(n => window.win.el.querySelectorAll(".cases .pick option").length === n, n);
-  await optionCount(4);
+  await optionCount(3);
   assert.ok(await pick.isVisible(), "the picker is in the case bar");
   assert.ok(!(await pickPage.locator(".cases .case").isVisible()), "the picker stands in for the case label");
   let options = await pickOptions();
-  assert.match(options[0], /^Case 3 · .* · Start support begins a new case$/, "nothing picked: the shown case says so");
-  assert.match(options[1], /^Case 3 · [^·]*$/);
-  assert.match(options[2], /^Case 2 · .* · 1 question$/);
-  assert.match(options[3], /^Case 1 · .* · 2 questions$/);
-  assert.equal(await pick.inputValue(), "");
-
-  // The case on screen, picked from the list: opened, so Start support continues it.
-  await pick.selectOption("3");
-  await optionCount(3);
-  assert.deepEqual(await pickCalls(), [["open", 3]]);
-  assert.equal(await pickMessage(), "Case 3 is open. Start support continues it; New starts a fresh case.");
+  assert.match(options[0], /^Case 3 · .* · Start support continues it$/, "the case on screen is the one continued");
+  assert.match(options[1], /^Case 2 · .* · 1 question$/);
+  assert.match(options[2], /^Case 1 · .* · 2 questions$/);
   assert.equal(await pick.inputValue(), "3");
-  assert.match((await pickOptions())[0], /^Case 3 · .* · Start support continues it$/);
+  assert.ok(!(await pickOptions()).some(o => /new case/i.test(o)), "Start support never begins a new case here");
+  assert.match(await pick.locator("xpath=..").getAttribute("title"), /^Start support continues the case open here; it makes no new case\./);
 
   await pick.selectOption("2");
   await pickPage.waitForFunction(() => window.win.el.querySelector(".cases .pick select").value === "2" &&
     window.win.el.querySelectorAll(".scroll .q").length === 1);
-  assert.deepEqual((await pickCalls()).slice(1), [["open", 2]]);
+  assert.deepEqual(await pickCalls(), [["open", 2]]);
+  assert.equal(await pickMessage(), "Case 2 is open. Start support continues it.");
   assert.deepEqual(await shownQuestions(), ["Second case?"]);
   await pickPage.waitForTimeout(400);
+  assert.match((await pickOptions())[1], /^Case 2 · .* · Start support continues it$/);
   await pick.selectOption("2");   // Picked again: it is continued already, nothing to do.
-  assert.equal((await pickCalls()).length, 2);
+  assert.equal((await pickCalls()).length, 1);
 
   // Support runs in Case 2: Case 1 is only shown here, and Case 2's questions are not mixed in. Once support stops,
   // Case 1 says Start support continues Case 2, and picking Case 1 opens it.
   await pickPage.evaluate(() => { list.recording = 2; window.win.handle({type: "recording", case_id: 2, listening: true}); });
   await pick.selectOption("1");
   await pickPage.waitForFunction(() => window.win.el.querySelectorAll(".scroll .q").length === 2);
-  assert.deepEqual((await pickCalls()).slice(2), [["case", 1]], "only shown: nothing opened while support runs");
+  assert.deepEqual((await pickCalls()).slice(1), [["case", 1]], "only shown: nothing opened while support runs");
   assert.equal(await pickMessage(), "Case 1 is shown here. Support goes on in its own case.");
   assert.equal(await pick.inputValue(), "1");
   await pickPage.evaluate(() => window.win.handle({type: "question", case_id: 2, id: 9, text: "Live question?"}));
@@ -382,7 +376,7 @@ try {
   await pickPage.evaluate(() => { list.recording = null; window.win.handle({type: "recording", case_id: 2, listening: false}); });
   await pickPage.waitForFunction(() => window.win.el.querySelector(".cases .pick select").value === "");
   assert.match((await pickOptions())[0], /^Case 1 · .* · Start support continues Case 2$/);
-  assert.equal((await pickCalls()).length, 3, "stopping support opens nothing by itself");
+  assert.equal((await pickCalls()).length, 2, "stopping support opens nothing by itself");
   assert.equal(await pickMessage(), "", "the shown-here note goes once support stops");
   await pick.selectOption("1");
   await pickPage.waitForFunction(() => window.calls.some(c => c[0] === "open" && c[1] === 1));
@@ -390,14 +384,40 @@ try {
 
   await pickPage.waitForTimeout(100);   // The service's state for the opened case has come.
   // Case 1 deleted in another window: the account's open case is shown instead.
-  await pickPage.evaluate(() => { list.cases = list.cases.filter(c => c.id !== 1); list.open = 2; list.continues = null;
+  await pickPage.evaluate(() => { list.cases = list.cases.filter(c => c.id !== 1); list.open = list.continues = 2;
     window.win.handle({type: "case_deleted", case_id: 1}); });
   await pickPage.waitForFunction(() => window.win.el.querySelectorAll(".scroll .q").length === 1);
   assert.deepEqual(await shownQuestions(), ["Second case?"]);
-  await pickPage.waitForFunction(() => window.win.el.querySelector(".cases .pick option").textContent.endsWith("Start support begins a new case"));
+  await pickPage.waitForFunction(() => window.win.el.querySelectorAll(".cases .pick option").length === 2);
   options = await pickOptions();
-  assert.equal(options.length, 3);
-  assert.match(options[0], /^Case 2 · .* · Start support begins a new case$/);
+  assert.match(options[1], /^Case 2 · .* · Start support continues it$/);
+  assert.equal(await pick.inputValue(), "2");
+
+  // Settings has the account's answer settings, as the Windows app: Answer generation, Answer length and Depth of
+  // thinking, in that order, before Theme. A change refused (Answer generation while support runs) is put back.
+  const setPage = await browser.newPage({ viewport: { width: 1000, height: 500 } });
+  await setPage.setContent('<div style="position:relative;width:1000px;height:500px"><div id="win"></div></div>');
+  await setPage.addScriptTag({path: fileURLToPath(new URL("../extension/panel-ui.js", import.meta.url))});
+  await setPage.evaluate(() => {
+    window.sent = [];
+    window.win = VCPanel.create({root: document.querySelector("#win").attachShadow({mode: "open"}), mode: "window", opacity: 1,
+      onSentences: async n => (sent.push(["sentences", n]), {ok: true}),
+      onMode: async m => (sent.push(["mode", m]), m === "manual" ? {error: "Stop support before changing answer mode"} : {ok: true}),
+      onEffort: async e => (sent.push(["effort", e]), {ok: true})});
+    window.win.handle({type: "state", case_id: 1, items: [], mode: "paragraph", sentences: 4, effort: "medium"});
+  });
+  await setPage.locator('.bar [data-a="settings"]').click();
+  const labels = await setPage.locator(".settings > label").evaluateAll(all => all.map(l => l.firstChild.textContent.trim()));
+  assert.deepEqual(labels.slice(0, 4), ["Answer generation", "Answer length", "Depth of thinking", "Theme"]);
+  assert.deepEqual([await setPage.locator(".settings .amode").inputValue(), await setPage.locator(".settings .sentences").inputValue(),
+    await setPage.locator(".settings .effort").inputValue()], ["paragraph", "4", "medium"], "the account's settings shown");
+  await setPage.locator(".settings .effort").selectOption("high");
+  await setPage.locator(".settings .amode").selectOption("manual");
+  await setPage.waitForFunction(() => window.win.el.querySelector(".msg").textContent.startsWith("Stop support"));
+  assert.equal(await setPage.locator(".settings .amode").inputValue(), "paragraph", "refused: put back");
+  await setPage.evaluate(() => window.win.handle({type: "effort", effort: "low"}));
+  assert.equal(await setPage.locator(".settings .effort").inputValue(), "low", "a change made in another window shows");
+  assert.deepEqual(await setPage.evaluate(() => window.sent), [["effort", "high"], ["mode", "manual"]]);
 
   console.log("Passed desktop/mobile, streaming, restored answers, history, literal HTML, code block, hidden conversation, " +
     "spacing, scroll bar, window (Hide conversation, divider, fixed layout), case bar, question/answer line, " +

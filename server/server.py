@@ -241,7 +241,7 @@ class Assistant:
         self.typists = {}  # websocket -> owner, for extensions that can type into a page (Typing in /panel)
         self.windowers = {}  # websocket -> owner, for extensions that can open their own Q&A window (Open window)
         self.capturers = {}  # websocket -> owner, for extensions that capture their computer (Capture-Image/Audio/Video)
-        self.opened = {}  # owner -> the case picked from the list: open in every window, and the next Start support continues it
+        self.opened = {}  # owner -> the case picked from the list (or made by New): open in every window
         # Files put in the question box, until their question is asked: id -> {owner, path, kind, name, mime, size, t}.
         self.attachments = {}
         # Sign-ins waiting for the administrator: digest of the app's ticket -> request (see login()).
@@ -353,9 +353,9 @@ class Assistant:
         return self.store.latest(owner)
 
     async def create_case(self, owner):
-        """A fresh case, open in every window. Nothing picked is continued any more."""
-        self.opened.pop(owner, None)
+        """A fresh case, open in every window."""
         case = self.store.create_case(owner)
+        self.opened[owner] = case["id"]
         await self.emit(owner, self.state(case))
         return case
 
@@ -1517,13 +1517,14 @@ async def cases(request):
                              LEFT JOIN turns t ON t.case_id=c.id
                              WHERE c.owner=? GROUP BY c.id ORDER BY c.id DESC""", (uid,))
     case = app.current(uid)
+    # Start support always continues the open case (the one every window shows), so "continues" is that case.
     return web.json_response({"cases": rows, "recording": app.recordings[uid][0] if uid in app.recordings else None,
-                              "open": case["id"] if case else None, "continues": app.opened.get(uid)})
+                              "open": case["id"] if case else None, "continues": case["id"] if case else None})
 
 
 async def open_case(request):
     """Pick an earlier case from the list: it opens in every window of the account, questions go to it, and the next
-    Start support continues it (New starts a fresh one). Not while support runs in another case, and never for an
+    Start support continues it. Not while support runs in another case, and never for an
     account viewed with View as: the administrator would move that person's own windows."""
     app, uid = request.app[APP], request[USER]["id"]
     if "as" in request.query:
@@ -1698,14 +1699,14 @@ async def insert(request):
 
 async def new_case(request):
     """Start a new conversation. An empty newest case is reused, so pressing New twice makes one case. It is opened like
-    a case picked from the list: the next Start support continues it."""
+    a case picked from the list: Start support continues it."""
     app, uid = request.app[APP], request[USER]["id"]
     if uid in app.recordings:
         fail(409, "Stop support before starting a new conversation")
     case = app.store.latest(uid)
     if not case or case["draft"] or app.store.one("SELECT 1 FROM turns WHERE case_id=?", (case["id"],)):
         case = app.store.create_case(uid)
-    app.opened[uid] = case["id"]   # The next Start support goes on in it, so no empty case is left behind.
+    app.opened[uid] = case["id"]
     await app.emit(uid, app.state(case))
     return web.json_response({"ok": True, "case_id": case["id"]})
 
@@ -2002,17 +2003,18 @@ async def typed(request):
 
 
 async def capture_case(app, uid, request):
-    """The case a Start support writes to: the one the capture socket names (it reconnects), else the case picked from
-    the list (support continues it), else a new one."""
-    resume = request.query.get("case_id")
-    if not resume and uid not in app.opened:
-        return await app.create_case(uid)
-    case = app.store.case(uid, resume) if resume else app.current(uid)
+    """The case a Start support writes to. Start support never makes a new case while there is one: it continues the
+    case the capture socket names (the Windows app names the case on its screen; a reconnect names its own), else the
+    account's open case, the one every window shows. Only an account with no case at all gets a new one."""
+    named = request.query.get("case_id")
+    if not named:
+        return app.current(uid) or await app.create_case(uid)
+    case = app.store.case(uid, named)
     if not case:
         raise ValueError("This case is no longer there")
-    if (not resume and app.opened.get(uid) == case["id"] and not case["draft"]
-            and not app.store.one("SELECT 1 FROM turns WHERE case_id=?", (case["id"],))):
-        app.opened.pop(uid, None)   # Empty (New made it): support starts in it once; after that, a new case each time.
+    if app.current(uid)["id"] != case["id"]:   # Named and not open: it opens in every window, as if picked.
+        app.opened[uid] = case["id"]
+        await app.emit(uid, app.state(case))
     return case
 
 

@@ -38,7 +38,9 @@ const status = () => ({connected, signedIn: !!token, capturing, uploading, loadi
   name: opName, state: loginState, mode,
   stt: capture?.stt, source: capture?.source, engine: capture?.engine?.label, audioEvery: capture?.opus ? capture.every : null});
 const sendStatus = () => send({ev: {type: "ext-status", ...status()}});
-const sync = () => send({ev: {...state, mode}});
+// The account's settings come with the first state and as their own events; a later state (another case) has none.
+let effort = "", sentences = 0;
+const sync = () => send({ev: {...state, mode, ...(effort && {effort}), ...(sentences && {sentences})}});
 
 async function api(path, method = "GET", data, authenticated = true) {
   const headers = {};
@@ -60,7 +62,8 @@ async function api(path, method = "GET", data, authenticated = true) {
 
 function apply(ev) {
   if (ev.mode) mode = ev.mode;
-  if (ev.sentences) state.sentences = ev.sentences;
+  if (ev.sentences) state.sentences = sentences = ev.sentences;
+  if (ev.effort) effort = ev.effort;
   if (ev.type === "typing_speed") state.cps = ev.cps;
   if (ev.type === "state") { state = ev; return; }
   if (ev.case_id != null && ev.case_id !== state.case_id) return;
@@ -674,6 +677,7 @@ async function command(msg) {
     case "mode":
       await api("/api/mode", "PUT", {mode: msg.mode});
       mode = msg.mode; sendStatus(); break;
+    case "effort": return api("/api/effort", "PUT", {effort: msg.effort});
     default: throw new Error("Unknown command");
   }
   return {ok: true};

@@ -63,7 +63,7 @@ label.check{display:flex;align-items:center;gap:8px;margin-top:12px;font-weight:
 .auth{max-width:380px;margin:10vh auto}.auth h2{font-size:26px;font-weight:650;letter-spacing:-.03em}.auth .primary{width:100%;margin:12px 0}
 
 /* Questions & answers */
-.casebar{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin:8px 0 14px}.casebar label{flex:1;min-width:12em;margin:0}.casebar label.length{flex:none;width:11.5em}
+
 #panel{display:block;height:clamp(420px,calc(100vh - 290px),820px);border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .viewbar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--amber-wash);border:1px solid var(--amber-line);border-radius:10px;padding:10px 14px;margin:0 0 14px;font-size:13px}.viewbar strong{font-weight:700}.viewbar button{margin-left:auto}
 /* View: another account's Questions & answers in a dialog */
