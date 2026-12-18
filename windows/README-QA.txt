@@ -79,6 +79,14 @@ The window
   and its answer below. Code in an answer shows as code. The answer and
   the conversation always show a scroll bar; a long question shows one
   too.
+- A line divides the question from its answer. Drag it to give either
+  more room. With Fit question and answer automatically (in Settings, on
+  unless switched off), the question has the room while it is said and
+  until its answer comes; then the question is one line and the answer
+  has the rest. When the other person talks again after the answer is
+  finished, the question takes the room back. A line you drag stays
+  where you put it until the next question. Switched off, the line stays
+  where you put it.
 - The extension's overlay and windows, the website's Home page and its
   Open window look and work like this window.
 - Conversation, on the right, lists every question and answer of the case.

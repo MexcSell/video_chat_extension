@@ -8,7 +8,9 @@
  * Optional: theme ("dark" | "light"), method (2: the question and its answer with the conversation beside them; 1: a
  * list, side by side), textSize ({1: px, 2: px}, the text of each layout), spacing (px between what is being said, the
  * question, the answer and the conversation's entries), hideConversation (historyHidden is the same), rail (the
- * conversation's width, % of the panel; the divider beside it sets it), layoutChoice: false (always the question and
+ * conversation's width, % of the panel; the divider beside it sets it), autoFit (true unless false: the question has
+ * the room while it is said, then one line once its answer comes), questionSize (% for the question above the line
+ * between it and the answer, without autoFit or once the line is dragged), layoutChoice: false (always the question and
  * answer layout, with no Layout in Settings), and what the buttons do: onAsk(text,
  * case_id), onType(text) types the box's text like a person (F8; null stops), onInsert(text, case_id), onGenerate(case_id)
  * (F9), onNew(), onClear(case_id), onSentences(n), onDraft(text) hears the box as it is typed. A button whose callback is
@@ -70,6 +72,10 @@
 .bar .btns{flex:none;display:flex;gap:6px}
 .bar .history-toggle{display:none}
 .panel.method1 .bar [data-a="conv"]{display:none}
+/* The case: which conversation is open, and what can be done with it. Delete case stands apart on the right. */
+.cases{flex:none;display:flex;align-items:center;gap:6px;padding:0 8px 6px;background:var(--rail-bg)}
+.cases .case{font-weight:700;color:var(--muted);margin-right:4px;white-space:nowrap}
+.cases .del{margin-left:auto}
 /* Transparency, Text size and Spacing, always in reach; Settings opens a second row. */
 .look{flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:4px 16px;padding:2px 10px 6px;background:var(--rail-bg);
   color:var(--muted);cursor:auto}
@@ -87,6 +93,22 @@
 .m2{grid-column:1;grid-row:1;min-width:0;min-height:0;overflow:hidden;display:flex;flex-direction:column}
 .head{flex:none;display:flex;align-items:center;gap:8px;min-height:32px;padding:4px 14px 2px}
 .head .label{flex:1;font-weight:700;color:var(--muted);font-size:max(11px,calc(var(--fs2,20px) * .8))}
+/* Above the line the question, below it the answer; the line is dragged to share the room. Fit automatically: the
+   question has the room while it is said (fit-question), then one line once its answer comes (fit-answer). */
+.qpane{flex:0 1 auto;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+.hsplit{flex:none;position:relative;height:5px;background:var(--edge);cursor:row-resize;touch-action:none}
+.hsplit::before{content:"";position:absolute;inset:-4px 0}
+.hsplit:hover,.hsplit.drag{background:var(--on)}
+.panel.fit-question .qpane{flex:1 1 0}
+.panel.fit-question .said{max-height:none}
+.panel.fit-question .qtext{flex-shrink:3;max-height:none}
+.panel.fit-question .abox{flex:0 0 0;padding-block:0}
+.panel.fit-answer .qpane{flex:none}
+.panel.fit-answer .said{display:none}
+.panel.fit-answer .qtext{height:1.3em;max-height:1.3em;min-height:0}
+.panel.fit-answer .qtext.wait{height:auto;max-height:none}
+.panel.fit-line .qpane{flex:0 1 var(--qsize,40%)}
+.panel.fit-line .qtext{max-height:none}
 .said,.qtext,.abox{padding:0 14px;overflow-x:hidden;overflow-wrap:anywhere;font-size:var(--fs2,20px)}
 .said{flex:0 1 auto;min-height:1.4em;margin-bottom:calc(var(--gap) / 2);max-height:calc(var(--fs2,20px) * 2.8 + 4px);overflow-y:auto;
   font-style:italic;line-height:1.4;color:var(--muted);white-space:pre-wrap}
@@ -94,7 +116,7 @@
 .qtext{flex:0 1 auto;min-height:1.3em;margin-bottom:var(--gap);max-height:calc(var(--fs2,20px) * 6 + 4px);overflow-y:auto;font-weight:700;
   font-size:calc(var(--fs2,20px) * 1.15);line-height:1.3;color:var(--question);white-space:pre-wrap}
 .qtext.wait{font-weight:400;font-size:var(--fs2,20px);color:var(--muted)}
-.abox{flex:1 1 0;min-height:3em;overflow-y:scroll;padding-bottom:12px;line-height:1.5;color:var(--ink)}
+.abox{flex:1 1 0;min-height:0;overflow-y:scroll;padding-top:calc(var(--gap) / 2);padding-bottom:12px;line-height:1.5;color:var(--ink)}
 .abox.live::after,.row .a.live::after{content:"▍";color:var(--muted);animation:b 1s steps(2) infinite}
 @keyframes b{50%{opacity:0}}
 .scroll{grid-column:2;grid-row:1;min-width:0;min-height:0;overflow-x:hidden;overflow-y:scroll;padding:0 10px 10px;
@@ -290,6 +312,10 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
           ${o.onClose ? barButton("close", mode === "overlay" ? "Hide" : "Close", mode === "overlay" ? "Hide the panel" : "Close the window") : ""}
         </div>
       </div>
+      <div class="cases"><span class="case">New case</span><button type="button" class="save"
+        title="Save the questions and answers as a text file" disabled>Save as text</button><button type="button" class="new"
+        title="Start a new conversation">New</button><button type="button" class="del" data-a="clear"
+        title="Delete this case and its questions and answers">Delete case</button></div>
       <div class="look tone">
         ${embedded ? "" : `<label class="alpha" title="0 %: solid. Up to 80 %: what is behind shows through, text and all.">Transparency
           <input type="range" min="0" max="${Math.round((1 - MIN_ALPHA) * 100)}" step="1" aria-label="Transparency"><output></output></label>`}
@@ -306,12 +332,15 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
             `<option value="${i + 1}">${i + 1} sentence${i ? "s" : ""}</option>`).join("")}</select></label>` : ""}
         ${o.layoutChoice === false ? "" : `<label title="How the questions and answers are laid out.">Layout <select class="layout" aria-label="Layout">
           <option value="2">Question and answer</option><option value="1">List, side by side</option></select></label>`}
+        <label class="autofit" title="On: the question has the room while it is said; when its answer comes, the question is one line and the answer has the rest. Dragging the line keeps it there until the next question. Off: the line stays where it is put."><input type="checkbox"> Fit question and answer automatically</label>
         ${mode === "window" && !o.transparentWindow ? "<small>Chrome draws this window on a solid background.</small>" : ""}
       </div>
       <div class="body">
         <div class="m2">
           <div class="head"><span class="label"></span><button type="button" class="latest" hidden>Back to the latest</button></div>
-          <div class="said" hidden></div><div class="qtext"></div><div class="abox"></div>
+          <div class="qpane"><div class="said" hidden></div><div class="qtext"></div></div>
+          <div class="hsplit" role="separator" aria-orientation="horizontal" title="Drag to share the room between the question and its answer"></div>
+          <div class="abox"></div>
         </div>
         <div class="scroll"></div><div class="split"></div>
       </div>
@@ -324,9 +353,6 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
             title="Type the box's text like a person into the text box last used, then stop (F8 · F8 or Esc stops it early)"><span>Typing</span><kbd>F8</kbd></button><button
             type="button" class="ins" title="Put the box's text in as the answer to the latest question, in place of the model's answer">Insert</button><button
             type="button" class="gen" title="Answer what has been said so far (F9)"><span>Generate Answer</span><kbd>F9</kbd></button></div>
-          <div><button type="button" class="save" title="Save the questions and answers as a text file" disabled>Save as text</button><button
-            type="button" class="new" title="Start a new conversation">New</button><button type="button" class="del" data-a="clear"
-            title="Delete this case and its questions and answers">Delete case</button></div>
         </div>
       </div>
       ${mode === "overlay" ? ["n", "s", "e", "w", "ne", "nw", "se", "sw"].map(d => `<div class="h ${d}" data-h="${d}"></div>`).join("") : ""}`;
@@ -347,7 +373,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     const status = (text, error = false) => { msg.textContent = text || ""; msg.classList.toggle("err", !!text && !!error); };
     const askForm = $(".askf"), askInput = askForm.querySelector("textarea");
     const askButton = $(".fb .ask"), typ = $(".fb .typ"), insert = $(".fb .ins"), generate = $(".fb .gen");
-    const save = $(".fb .save"), newCase = $(".fb .new"), del = $(".fb .del");
+    const save = $(".cases .save"), newCase = $(".cases .new"), del = $(".cases .del"), caseLabel = $(".cases .case");
     askButton.hidden = !o.onAsk; typ.hidden = !o.onType; insert.hidden = !o.onInsert; generate.hidden = !o.onGenerate;
     newCase.hidden = !o.onNew; del.hidden = !o.onClear;
     askForm.hidden = !o.onAsk && !o.onType && !o.onInsert;
@@ -369,6 +395,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       generate.disabled = generating || caseId == null || (!draft && answerMode !== "manual");
       askButton.disabled = asking;
       del.disabled = caseId == null;
+      caseLabel.textContent = caseId != null ? "Case " + caseId : "New case";
       typ.classList.toggle("on", typing);
       typ.firstChild.textContent = typing ? "Stop typing" : "Typing";
       typ.lastChild.hidden = typing;
@@ -606,11 +633,59 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       render2();
     }
     back.onclick = () => { reviewed = null; render2(); };
+
+    // ---- the line between the question and its answer ----
+    // Fit automatically: the question has the room while it is said or waits for its answer; once the answer comes,
+    // the question is one line. New words take the room back once the answer is finished, not while it is written.
+    // Dragging the line keeps it there until the next question. As Conversation.view in windows/qa_core.py.
+    let autoFit = true, held = false, view = "question", qSize = 40;
+    const autoFitBox = $(".settings .autofit input"), qpane = $(".qpane"), hsplit = $(".hsplit");
+    const answered = t => !!(t && (t.answer || t.error || t.done));
+    function setView(v) { if (v !== view) held = false; view = v; }
+    function newWords(before) {
+      const now = said();
+      if (!now || now === before || (latest && latest.question.includes(now))) return;
+      if (!latest || latest.done || latest.error) setView("question");
+    }
+    function fitState() { return !autoFit || held ? "line" : reviewed ? "answer" : view; }
+    function setAutoFit(on) { autoFit = on !== false; held = false; autoFitBox.checked = autoFit; render2(); }
+    function setQuestionSize(value) {
+      value = Number(value);
+      if (Number.isFinite(value) && value > 0) qSize = Math.round(clamp(value, 10, 90) * 10) / 10;
+      el.style.setProperty("--qsize", qSize + "%");
+    }
+    autoFitBox.addEventListener("change", () => { setAutoFit(autoFitBox.checked); emit({ autoFit }); });
+    // The drag is followed on the whole window until the button is let go: the line moves under the pointer.
+    let hdrag = null;
+    const moveLine = (e) => { if (hdrag) setQuestionSize((e.clientY - hdrag.top) / hdrag.height * 100); };
+    function endLine() {
+      if (!hdrag) return;
+      hdrag = null;
+      hsplit.classList.remove("drag");
+      window.removeEventListener("pointermove", moveLine, true);
+      window.removeEventListener("pointerup", endLine, true);
+      window.removeEventListener("pointercancel", endLine, true);
+      emit({ questionSize: qSize });
+    }
+    hsplit.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      e.stopPropagation(); e.preventDefault();
+      hdrag = { top: qpane.getBoundingClientRect().top, height: m2.getBoundingClientRect().height };
+      setQuestionSize(qpane.getBoundingClientRect().height / hdrag.height * 100);   // From where the line is now.
+      if (autoFit) held = true;
+      hsplit.classList.add("drag");
+      window.addEventListener("pointermove", moveLine, true);
+      window.addEventListener("pointerup", endLine, true);
+      window.addEventListener("pointercancel", endLine, true);
+      render2();
+    });
     // What the other person is saying now, in grey, above the latest question; under it, that question's answer.
     // A question picked in the conversation takes their place until Back to the latest.
     function render2() {
       for (const r of rows.values()) r.row.classList.toggle("picked", r.turn === reviewed);
       if (method !== 2) return;
+      const fit = fitState();
+      for (const f of ["question", "answer", "line"]) el.classList.toggle("fit-" + f, fit === f);
       const now = reviewed ? "" : said();
       const current = reviewed || latest;
       label.textContent = reviewed ? "Earlier question" : current || now ? "Question" : "";
@@ -676,6 +751,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
 
     applyRect(); setSplit(o.split); setOpacity(o.opacity == null ? 0.85 : o.opacity); setTheme(o.theme);
     setTextSize(o.textSize); setSpacing(o.spacing); showSentences(3); setHistoryHidden(!!(o.hideConversation ?? o.historyHidden)); setRail(o.rail);
+    setQuestionSize(o.questionSize); autoFit = o.autoFit !== false; autoFitBox.checked = autoFit;
     setMethod(o.method ?? 2); showState(); grow();
     if (mode === "overlay") window.addEventListener("resize", applyRect);
     // A small panel keeps its room for the answer: Transparency, Text size and Spacing move under Settings.
@@ -743,6 +819,8 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
           latest = reviewed = null;
           for (const item of ev.items || []) latest = addRow(item);
           handle({type: "partial", text: ev.partial || ""});
+          held = false;
+          view = answered(latest) && !(said() && latest.done) ? "answer" : "question";
           stick(true);
           break;
         }
@@ -753,11 +831,15 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
             if (partialRow) { partialRow.remove(); partialRow = null; }
           }
           latest = addRow({ id: ev.id, question: ev.text });
+          setView("question"); held = false;
           break;
         case "draft":
-        case "partial":
+        case "partial": {
+          const before = said();
           if (ev.type === "draft") { draft = ev.text || ""; partial = ""; }
           else partial = ev.text || "";
+          newWords(before);
+        }
           if (!draft && !partial) { partialRow?.remove(); partialRow = null; showEmpty(); break; }
           scroll.querySelector(".empty")?.remove();
           if (!partialRow) {   // Shown in the List layout; the other shows it above the question.
@@ -772,6 +854,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
         case "answer_delta": {
           const r = rows.get(ev.id);
           if (r) {
+            if (r.turn === latest && !r.turn.answer) setView("answer");   // The answer comes: it has the room.
             r.turn.answer += ev.delta;
             renderAnswer(r.a, r.turn.answer);
             stick(was);
@@ -783,7 +866,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
           break;
         case "answer_done": {
           const r = rows.get(ev.id);
-          if (r) { r.a.classList.remove("live"); r.turn.done = true; }
+          if (r) { r.a.classList.remove("live"); r.turn.done = true; if (r.turn === latest) setView("answer"); }
           break;
         }
         case "typing_done":   // A run of Typing ended: typed in full, stopped, or failed.
@@ -798,6 +881,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
           if (r) {
             r.turn.done = true;
             r.turn.error = ev.error || "Failed";
+            if (r.turn === latest) setView("answer");
             r.a.classList.remove("live");
             renderAnswer(r.a, r.turn.answer, r.turn.error);
           }
@@ -836,7 +920,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     // ---- drag-anywhere (move) ----
     let drag = null;
     el.addEventListener("pointerdown", async (e) => {
-      if (embedded || e.button !== 0 || e.target.closest("button,input,textarea,select,.split,.h") || e.target === scroll) return;
+      if (embedded || e.button !== 0 || e.target.closest("button,input,textarea,select,.split,.hsplit,.h") || e.target === scroll) return;
       // A press on a scroll bar scrolls; it does not move the panel.
       if (e.target.clientWidth && e.offsetX > e.target.clientWidth && e.target.scrollHeight > e.target.clientHeight) return;
       const inBar = !!e.target.closest(".bar");
@@ -901,7 +985,8 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     sp.addEventListener("pointercancel", endSplit);
 
     return {
-      handle, setOpacity, setTheme, setMethod, setTextSize, setSpacing, setSplit, setRail, setHistoryHidden,
+      handle, setOpacity, setTheme, setMethod, setTextSize, setSpacing, setSplit, setRail, setHistoryHidden, setAutoFit,
+      setQuestionSize,
       setConnection(ok) { connected = !!ok; showState(); },
       generate: runGenerate, typeNow, status, el,
       stopTyping() { if (typing) o.onType(null); },

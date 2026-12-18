@@ -8,6 +8,7 @@ const panel = VCPanel.create({
   root: $("panel").attachShadow({mode: "open"}), mode: "embedded", theme: stored("vca.theme") || "dark",
   method: +stored("vca.method") || 2, spacing: stored("vca.spacing"), hideConversation: stored("vca.hideConversation") === "1",
   rail: +stored("vca.rail") || null,
+  autoFit: stored("vca.autoFit") !== "0", questionSize: +stored("vca.questionSize") || null,
   textSize: (() => { try { return JSON.parse(stored("vca.textSize") || "null"); } catch { return null; } })(),
   onChange: p => {
     try {
@@ -16,6 +17,8 @@ const panel = VCPanel.create({
       if (p.textSize) localStorage.setItem("vca.textSize", JSON.stringify(p.textSize));
       if (p.spacing != null) localStorage.setItem("vca.spacing", p.spacing);
       if (p.rail) localStorage.setItem("vca.rail", p.rail);
+      if (p.autoFit != null) localStorage.setItem("vca.autoFit", p.autoFit ? "1" : "0");
+      if (p.questionSize) localStorage.setItem("vca.questionSize", p.questionSize);
       if (p.hideConversation != null) localStorage.setItem("vca.hideConversation", p.hideConversation ? "1" : "0");
     } catch {}
   },

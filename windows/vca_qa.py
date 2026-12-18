@@ -432,9 +432,14 @@ class App:
         labeled("Typing key", menu(self.type_key_var, list(KEY_LABEL.values()), lambda v: self.set_key("typing_hotkey", v)), 2, 0)
         labeled("Generate Answer key", menu(self.gen_key_var, list(KEY_LABEL.values()),
                                             lambda v: self.set_key("generate_hotkey", v)), 2, 2)
+        self.auto_fit_var = tk.BooleanVar(value=self.settings["auto_fit"])
+        themed(tk.Checkbutton(self.more, text="Fit question and answer automatically", variable=self.auto_fit_var,
+                              command=self.set_auto_fit, font=self.fonts["ui"], bd=0, highlightthickness=0),
+               bg="rail", fg="ink", selectcolor="entry", activebackground="rail", activeforeground="ink").grid(
+            row=3, column=0, columnspan=4, sticky="w", pady=2)
         self.account_label = themed(tk.Label(self.more, text="", font=self.fonts["ui"]), bg="rail", fg="muted")
-        self.account_label.grid(row=3, column=0, columnspan=2, sticky="w")
-        button(self.more, "Sign out", self.sign_out).grid(row=3, column=2, sticky="w")
+        self.account_label.grid(row=4, column=0, columnspan=2, sticky="w")
+        button(self.more, "Sign out", self.sign_out).grid(row=4, column=2, sticky="w")
 
         # The questions and answers: the one in view on the left, the conversation on the right.
         self.body = themed(tk.PanedWindow(r, orient="horizontal", sashwidth=5, bd=0), bg="edge")
@@ -444,23 +449,34 @@ class App:
         self.head_label = themed(tk.Label(self.head, text="", font=self.fonts["small_bold"], anchor="w"), bg="bg", fg="muted")
         self.head_label.pack(side="left")
         self.latest_button = button(self.head, "Back to the latest", self.show_latest)
-        self.said = self.text_box(self.main, height=2, roles={"bg": "bg", "fg": "muted"})
+        # The question above a line, its answer below it. Dragging the line shares the room between them; with Fit
+        # automatically, the question has the room while it is said and the answer once it comes (fit_qa).
+        self.qa = themed(tk.PanedWindow(self.main, orient="vertical", sashwidth=5, bd=0, sashcursor="sb_v_double_arrow"),
+                         bg="edge")
+        self.qa.pack(fill="both", expand=True)
+        self.qpane = themed(tk.Frame(self.qa), bg="bg")
+        self.said = self.text_box(self.qpane, height=2, roles={"bg": "bg", "fg": "muted"})
         self.said.configure(font=self.fonts["em"], padx=14)
         self.said.bind("<Configure>", lambda _: self.fit_said())  # Its lines are counted once it has its width.
         # The question, the answer and the conversation each show their scroll bar. The question's shows when it is
-        # longer than its four lines.
-        self.question_frame = themed(tk.Frame(self.main), bg="bg")
-        self.question = self.text_box(self.question_frame, height=2, roles={"bg": "bg", "fg": "question"})
+        # longer than its room.
+        self.question_frame = themed(tk.Frame(self.qpane), bg="bg")
+        self.question = self.text_box(self.question_frame, height=1, roles={"bg": "bg", "fg": "question"})
         self.question.configure(font=self.fonts["question"], padx=14)
         self.scroll_bar(self.question, "bg", hide=True)
-        self.question.pack(side="left", fill="x", expand=True)
-        self.answer_frame = themed(tk.Frame(self.main), bg="bg")
-        self.answer = self.text_box(self.answer_frame, height=8, roles={"bg": "bg", "fg": "ink"})
+        self.question.pack(side="left", fill="both", expand=True)
+        self.question_frame.pack(fill="both", expand=True)
+        self.answer_frame = themed(tk.Frame(self.qa), bg="bg")
+        self.answer = self.text_box(self.answer_frame, height=1, roles={"bg": "bg", "fg": "ink"})
         self.answer.configure(padx=14, pady=2)
         self.scroll_bar(self.answer, "bg").pack(side="right", fill="y")
         self.answer.pack(side="left", fill="both", expand=True)
-        self.question_frame.pack(fill="x")
-        self.answer_frame.pack(fill="both", expand=True)  # Packed last: when the window is short, the answer scrolls.
+        self.qa.add(self.qpane, stretch="never", minsize=0)
+        self.qa.add(self.answer_frame, stretch="always", minsize=0)
+        self.held = False  # The line was dragged while Fit automatically is on: it stays there until the next question.
+        self.qa.bind("<Configure>", lambda _: self.fit_qa())
+        self.qa.bind("<ButtonPress-1>", self.grab_line)
+        self.qa.bind("<ButtonRelease-1>", self.drop_line)
         self.rail = themed(tk.Frame(self.body), bg="rail")
         themed(tk.Label(self.rail, text="Conversation", font=self.fonts["bold"], anchor="w", padx=10, pady=6),
                bg="rail", fg="muted").pack(fill="x")
@@ -686,6 +702,8 @@ class App:
         for name, delta in (("text", 0), ("strong", 0), ("em", 0), ("question", 2), ("mono", -2), ("small", -3),
                             ("small_bold", -3), ("small_mono", -5)):
             self.fonts[name].configure(size=max(7, size + delta))
+        if hasattr(self, "qa"):
+            self.fit_qa()
         self.save()
 
     def set_spacing(self, value):
@@ -709,6 +727,7 @@ class App:
             self.said.pack_configure(pady=(0, spacing // 2))
         self.question_frame.pack_configure(pady=(0, spacing))
         self.history.tag_configure("q", spacing1=spacing, spacing3=spacing // 2)
+        self.fit_qa()  # One line of question includes the space under it.
 
     def set_theme(self, value):
         self.settings["theme"] = value
@@ -860,9 +879,13 @@ class App:
             if ev.get("case_id") == self.conv.case_id:
                 self.reload_latest()
             return
+        view = self.conv.view
         changed = self.conv.apply(ev)
         if ev.get("type") == "question":
             self.reviewed = None
+        if self.conv.view != view or ev.get("type") in ("question", "state"):
+            self.held = False  # Fit automatically takes the line again.
+            changed = changed or "live"
         if ev.get("type") == "state" and self.reviewed and not self.conv.item(self.reviewed):
             self.reviewed = None
         if changed:
@@ -903,21 +926,63 @@ class App:
         else:
             self.latest_button.pack_forget()
         # What the other person is saying now, as it is recognized, above the question it may become.
-        if said and not self.reviewed:
+        # With the answer in the room, the question is one line and what is said waits for its turn.
+        if said and not self.reviewed and self.fit_state() != "answer":
             self.fill(self.said, [(said, None)])
             if not self.said.winfo_ismapped():
-                self.said.pack(fill="x", after=self.head, pady=(0, self.settings["spacing"] // 2))
+                self.said.pack(fill="x", before=self.question_frame, pady=(0, self.settings["spacing"] // 2))
             self.fit_said()
         else:
             self.said.pack_forget()
+        self.fit_qa()
         if not item:
             self.fill(self.question, [("Waiting for the other person to talk…" if not said else "", "muted")])
             self.fill(self.answer, [])
             return
         self.fill(self.question, [(item["question"], None)])
-        lines = max(1, min(4, display_lines(self.question)))
-        self.question.configure(height=lines)
         self.render_answer(self.answer, item)
+
+    def fit_state(self):
+        """What has the room: "question", "answer", or "line" where the line was put (Fit automatically off, or the
+        line dragged since the last question)."""
+        if not self.settings["auto_fit"] or self.held:
+            return "line"
+        return "answer" if self.reviewed else self.conv.view
+
+    def fit_qa(self):
+        """Put the line between the question and its answer where fit_state says."""
+        total = self.qa.winfo_height()
+        if total <= 1 or getattr(self, "dragging", False):
+            return
+        state = self.fit_state()
+        if state == "question":
+            y = total
+        elif state == "answer":  # One line of question, and the space under it.
+            y = self.fonts["question"].metrics("linespace") + 4 + self.settings["spacing"]
+        else:
+            y = round(total * self.settings["question_size"] / 100)
+        if abs(self.qa.sash_coord(0)[1] - y) > 1:
+            self.qa.sash_place(0, 0, max(0, min(total, y)))
+
+    def grab_line(self, _event):
+        self.dragging = True
+        if self.settings["auto_fit"]:
+            self.held = True  # Until the next question: the line stays where it is put.
+
+    def drop_line(self, _event):
+        self.dragging = False
+        total = self.qa.winfo_height()
+        if total > 1:
+            share = round(self.qa.sash_coord(0)[1] / total * 100)
+            self.settings["question_size"] = max(core.QUESTION_SIZE[0], min(core.QUESTION_SIZE[1], share))
+            self.save()
+        self.draw_main()
+
+    def set_auto_fit(self):
+        self.settings["auto_fit"] = bool(self.auto_fit_var.get())
+        self.held = False
+        self.save()
+        self.draw_main()
 
     def fit_said(self):
         """What is being said: one line, or two when it wraps, with its newest words in view."""

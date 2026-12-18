@@ -17,9 +17,12 @@ const panel = VCPanel.create({
   spacing: localStorage.spacing, hideConversation: localStorage.getItem("vca.hideConversation") === "1",
   // The conversation's width (dragging the divider) is this window's own.
   rail: +localStorage.rail || null,
+  autoFit: localStorage.autoFit !== "0", questionSize: +localStorage.questionSize || null,
   onChange: p => {
     if (p.split) localStorage.split = p.split;
     if (p.rail) localStorage.rail = p.rail;
+    if (p.autoFit != null) localStorage.autoFit = p.autoFit ? "1" : "0";
+    if (p.questionSize) localStorage.questionSize = p.questionSize;
     if (p.theme) localStorage.theme = p.theme;
     if (p.textSize) localStorage.textSize = JSON.stringify(p.textSize);
     if (p.opacity != null) localStorage.opacity = p.opacity;

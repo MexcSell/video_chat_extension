@@ -31,11 +31,14 @@ DEFAULTS = {
     "server": "", "username": "", "token": "",   # The password is never saved, only the session it starts.
     "opacity": 0.9,            # The Questions & answers window: 1 is solid, 0.2 the most transparent.
     "theme": "dark", "text_size": 15, "spacing": 12, "topmost": True, "hide_conversation": False,
+    "auto_fit": True,          # The question and its answer share the room on their own (Conversation.view).
+    "question_size": 40,       # Without auto_fit, or once the line is dragged: the question's share, in %.
     "speaker": "",             # The speakers whose sound is the call. Empty: the default speakers.
     "typing_hotkey": "ctrl+f8", "generate_hotkey": "ctrl+f9",
     "geometry": "",
 }
 SPACING = (0, 40)  # Spacing between the question, its answer and the conversation's entries, in pixels.
+QUESTION_SIZE = (10, 90)  # The question's share of the room above and below the line, in %.
 MIN_OPACITY = 0.2  # The window never goes fully transparent: it could not be found to make it solid again.
 
 
@@ -50,6 +53,7 @@ def load_settings(path=None):
         pass
     settings["opacity"] = min(1.0, max(MIN_OPACITY, float(settings["opacity"])))
     settings["spacing"] = min(SPACING[1], max(SPACING[0], settings["spacing"]))
+    settings["question_size"] = min(QUESTION_SIZE[1], max(QUESTION_SIZE[0], settings["question_size"]))
     if not settings["server"]:  # The console's Windows download names the service device it came from.
         try:
             settings["server"] = json.loads((HERE / "config.json").read_text("utf-8")).get("serverUrl", "")
@@ -145,13 +149,29 @@ def conversation_file(case_id, when):
 # ---- the conversation on screen ----
 class Conversation:
     """The account's latest case and settings, kept up to date from the service device's events, as the
-    extension keeps them. apply() says what changed: "all", "item", "live", "listening", "settings" or None."""
+    extension keeps them. apply() says what changed: "all", "item", "live", "listening", "settings" or None.
+
+    view is what has the room when the question and answer are fitted automatically: "question" while a
+    question is said or waits for its answer, "answer" once its answer comes (the question is then one line).
+    New words from the other person take the room back once the answer is finished, not while it is written."""
     def __init__(self):
         self.mode, self.sentences, self.effort, self.cps = "current", 3, "low", 12
         self.clear()
 
     def clear(self):
         self.case_id, self.items, self.draft, self.partial, self.listening = None, [], "", "", False
+        self.view = "question"
+
+    def answered(self, it):
+        return bool(it and (it["answer"] or it["error"] or it["done"]))
+
+    def new_words(self, before):
+        """The other person says something new, not the question already asked."""
+        now, latest = self.said, self.items[-1] if self.items else None
+        if not now or now == before or (latest and now in latest["question"]):
+            return
+        if not latest or latest["done"]:
+            self.view = "question"
 
     @property
     def said(self):
@@ -179,6 +199,8 @@ class Conversation:
                           for it in ev.get("items") or []]
             self.draft, self.partial = ev.get("draft") or "", ev.get("partial") or ""
             self.listening = bool(ev.get("listening"))
+            latest = self.items[-1] if self.items else None
+            self.view = "answer" if self.answered(latest) and not (self.said and latest["done"]) else "question"
             return "all"
         if kind in ("mode", "sentences", "effort", "typing_speed"):
             return changed or "settings"
@@ -189,22 +211,30 @@ class Conversation:
                                "error": "", "t": time.time()})
             if not ev.get("keep_draft"):
                 self.draft = self.partial = ""
+            self.view = "question"
             return "all"
-        if kind == "partial":
-            self.partial = ev.get("text") or ""
-            return "live"
-        if kind == "draft":
-            self.draft, self.partial = ev.get("text") or "", ""
+        if kind in ("partial", "draft"):
+            before = self.said
+            if kind == "partial":
+                self.partial = ev.get("text") or ""
+            else:
+                self.draft, self.partial = ev.get("text") or "", ""
+            self.new_words(before)
             return "live"
         if kind == "recording":
             self.listening = bool(ev.get("listening"))
             return "listening"
         it = self.item(ev.get("id"))
+        latest = bool(it) and it is self.items[-1]
         if it and kind == "answer_delta":
+            if latest and not it["answer"]:
+                self.view = "answer"   # The answer comes: the question gives it the room.
             it["answer"] += ev.get("delta") or ""
             return "item"
         if it and kind in ("answer_done", "answer_error"):
             it["done"], it["error"] = True, ev.get("error") or ""
+            if latest:
+                self.view = "answer"
             return "item"
         return changed
 

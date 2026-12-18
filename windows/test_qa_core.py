@@ -104,6 +104,45 @@ class Settings(unittest.TestCase):
             path.write_text(json.dumps({"spacing": saved}), "utf-8")
             self.assertEqual(qa_core.load_settings(path)["spacing"], loaded)
 
+    def test_question_size_and_auto_fit_are_kept(self):
+        path = Path(tempfile.mkdtemp()) / "qa.json"
+        fresh = qa_core.load_settings(path)
+        self.assertEqual((fresh["auto_fit"], fresh["question_size"]), (True, 40))
+        for saved, loaded in ((25, 25), (99, qa_core.QUESTION_SIZE[1]), (1, qa_core.QUESTION_SIZE[0]), ("big", 40)):
+            path.write_text(json.dumps({"question_size": saved, "auto_fit": False}), "utf-8")
+            settings = qa_core.load_settings(path)
+            self.assertEqual((settings["question_size"], settings["auto_fit"]), (loaded, False))
+
+    def test_view_gives_the_room_to_the_question_then_the_answer(self):
+        conv = qa_core.Conversation()
+        self.assertEqual(conv.view, "question")
+        conv.apply({"type": "state", "case_id": 1, "items": []})
+        conv.apply({"type": "partial", "case_id": 1, "text": "how do you"})
+        self.assertEqual(conv.view, "question")
+        conv.apply({"type": "question", "case_id": 1, "id": 5, "text": "How do you test it?"})
+        self.assertEqual(conv.view, "question", "asked, its answer not here yet")
+        conv.apply({"type": "answer_delta", "case_id": 1, "id": 5, "delta": "With"})
+        self.assertEqual(conv.view, "answer", "the answer comes: the question is one line")
+        conv.apply({"type": "partial", "case_id": 1, "text": "and then"})
+        self.assertEqual(conv.view, "answer", "words while the answer is written do not take the room")
+        conv.apply({"type": "answer_done", "case_id": 1, "id": 5})
+        self.assertEqual(conv.view, "answer")
+        conv.apply({"type": "partial", "case_id": 1, "text": "and then"})
+        self.assertEqual(conv.view, "answer", "the same words again are not new")
+        conv.apply({"type": "partial", "case_id": 1, "text": "and then what"})
+        self.assertEqual(conv.view, "question", "new words after the answer: the question takes the room")
+        conv.apply({"type": "question", "case_id": 1, "id": 6, "text": "And then what?"})
+        conv.apply({"type": "answer_error", "case_id": 1, "id": 6, "error": "Failed"})
+        self.assertEqual(conv.view, "answer", "an error is shown as the answer")
+        # Restored: an answered question with nothing said shows the answer; with words said after it, the question.
+        items = [{"id": 1, "question": "Q?", "answer": "A.", "done": True}]
+        conv.apply({"type": "state", "case_id": 2, "items": items})
+        self.assertEqual(conv.view, "answer")
+        conv.apply({"type": "state", "case_id": 2, "items": items, "partial": "so"})
+        self.assertEqual(conv.view, "question")
+        conv.apply({"type": "state", "case_id": 2, "items": [{"id": 1, "question": "Q?"}]})
+        self.assertEqual(conv.view, "question", "waiting for its answer")
+
     def test_level_is_only_shown(self):
         self.assertEqual(qa_core.level(np.zeros(1600, "<i2").tobytes()), 0.0)
         self.assertGreater(qa_core.level((np.ones(1600) * 8000).astype("<i2").tobytes()), 0.5)

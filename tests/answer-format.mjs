@@ -79,7 +79,7 @@ try {
   for (const box of [".abox", ".scroll"])
     assert.equal(await page.locator(box).evaluate(e => getComputedStyle(e).overflowY), "scroll", box + " shows its scroll bar");
   assert.equal(await page.locator(".fb .ask").isVisible(), false, "no onAsk: no Ask");
-  assert.equal(await page.locator(".fb .save").isVisible(), true);
+  assert.equal(await page.locator(".cases .save").isVisible(), true);
   await page.getByRole("button", {name: old.question}).click();
   assert.equal(await page.locator(".head .label").innerText(), "Earlier question");
   assert.equal(await page.locator(".said").isVisible(), false);
@@ -142,8 +142,63 @@ try {
   await windowPage.locator('.bar [data-a="settings"]').click();
   assert.equal(await windowPage.locator(".settings .layout").isVisible(), false, "no Layout choice");
   assert.equal(await windowPage.locator(".settings .theme").isVisible(), true, "Theme is still there");
+
+  // The line between the question and its answer, and Fit automatically (on unless switched off): the question has the
+  // room while it is said, then one line once its answer comes; new words take it back after the answer is finished.
+  await open({});
+  const fitPanel = () => windowPage.evaluate(() => ["question", "answer", "line"].find(f => window.win.el.classList.contains("fit-" + f)));
+  const height = sel => windowPage.locator(sel).evaluate(e => e.getBoundingClientRect().height);
+  const winSend = ev => windowPage.evaluate(ev => window.win.handle({...ev, case_id: 1}), ev);
+  assert.equal(await fitPanel(), "answer", "a restored, answered question: the answer has the room");
+  assert.equal(await windowPage.locator(".cases .case").innerText(), "Case 1");
+  await winSend({type: "partial", text: "and how do you"});
+  assert.equal(await fitPanel(), "question", "new words: the question has the room");
+  assert.ok(await height(".abox") < 2, "the answer is folded away");
+  await winSend({type: "question", id: 7, text: "How do you scale it across regions?"});
+  assert.equal(await fitPanel(), "question", "asked, its answer not here yet");
+  await winSend({type: "answer_delta", id: 7, delta: "Each region keeps its own bucket."});
+  assert.equal(await fitPanel(), "answer", "the answer comes");
+  const line = await windowPage.locator(".qtext").evaluate(e => parseFloat(getComputedStyle(e).lineHeight));
+  assert.ok(Math.abs(await height(".qtext") - line) < 2, "the question is one line");
+  assert.ok(await height(".abox") > 250, "and the answer has the rest");
+  await winSend({type: "partial", text: "and then what"});
+  assert.equal(await fitPanel(), "answer", "words while the answer is written do not take the room");
+  await winSend({type: "answer_done", id: 7});
+  await winSend({type: "partial", text: "and then what about"});
+  assert.equal(await fitPanel(), "question", "after the answer is finished, they do");
+
+  // Dragging the line: it stays there until the next question, and the share is told to onChange.
+  const hsplit = windowPage.locator(".hsplit"), at2 = await hsplit.boundingBox();
+  await windowPage.mouse.move(at2.x + 100, at2.y + 2);
+  await windowPage.mouse.down();
+  await windowPage.mouse.move(at2.x + 100, 250, {steps: 4});
+  await windowPage.mouse.up();
+  assert.equal(await fitPanel(), "line");
+  const size = (await windowPage.evaluate(() => window.changes)).at(-1).questionSize;
+  assert.ok(size > 25 && size < 50, "the question's share: " + size);
+  await winSend({type: "partial", text: "and then what about the rest"});
+  assert.equal(await fitPanel(), "line", "held where it was put");
+  await winSend({type: "question", id: 8, text: "And the rest?"});
+  assert.equal(await fitPanel(), "question", "the next question: fitted again");
+
+  // Fit automatically off: the line stays where it was put, through questions and answers; the choice is told.
+  await windowPage.locator('.bar [data-a="settings"]').click();
+  await windowPage.locator(".autofit input").uncheck();
+  assert.equal((await windowPage.evaluate(() => window.changes)).at(-1).autoFit, false);
+  assert.equal(await fitPanel(), "line");
+  const qHeight = await height(".qpane");
+  await winSend({type: "answer_delta", id: 8, delta: "The rest follows."});
+  await winSend({type: "question", id: 9, text: "Anything else?"});
+  assert.equal(await fitPanel(), "line");
+  assert.ok(Math.abs(await height(".qpane") - qHeight) < 2, "the line did not move");
+  await open({autoFit: false, questionSize: 30});
+  assert.equal(await fitPanel(), "line");
+  assert.equal(await windowPage.locator(".autofit input").isChecked(), false);
+  const m2Height = await height(".m2");
+  assert.ok(Math.abs(await height(".qpane") / m2Height * 100 - 30) < 2, "the remembered share");
   console.log("Passed desktop/mobile, streaming, restored answers, history, literal HTML, code block, hidden conversation, " +
-    "spacing, scroll bar and window (Hide conversation, divider, fixed layout) checks.");
+    "spacing, scroll bar, window (Hide conversation, divider, fixed layout), case bar, question/answer line and " +
+    "Fit automatically checks.");
 } finally {
   await browser.close();
 }

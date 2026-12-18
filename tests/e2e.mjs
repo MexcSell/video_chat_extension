@@ -316,7 +316,7 @@ async function main() {
   await until(async () => (await rows()).some((row) => /shop's address/.test(row.question) && row.answer === "Main Street 1"), "the inserted answer");
   assert.equal(await panel.inputValue(".askf textarea"), "", "the box empties once the answer is inserted");
   await clearCase();
-  await panel.click(".fb .new");
+  await panel.click(".cases .new");
   await panel.waitForFunction(() => document.querySelector("div").shadowRoot.querySelector(".msg").textContent === "A new conversation.");
   step("  inserted, then a new conversation");
 

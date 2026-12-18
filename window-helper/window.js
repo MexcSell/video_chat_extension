@@ -21,6 +21,7 @@ new QWebChannel(qt.webChannelTransport, channel => {
       opacity: settings.opacity ?? 0.85, split: settings.windowSplit, rail: settings.windowRail, theme: settings.theme,
       method: settings.method ?? 2, textSize: settings.textSize,
       spacing: settings.spacing, hideConversation: settings.hideConversation,
+      autoFit: settings.autoFit, questionSize: settings.questionSize,
       onChange: ({ split, rail, ...changed }) => {
         if (split != null) changed.windowSplit = split;
         if (rail != null) changed.windowRail = rail;
@@ -69,6 +70,8 @@ new QWebChannel(qt.webChannelTransport, channel => {
         if ("windowRail" in settings) panel.setRail(settings.windowRail);
         if ("spacing" in settings) panel.setSpacing(settings.spacing);
         if ("hideConversation" in settings) panel.setHistoryHidden(!!settings.hideConversation);
+        if ("autoFit" in settings) panel.setAutoFit(settings.autoFit);
+        if ("questionSize" in settings) panel.setQuestionSize(settings.questionSize);
         break;
       case "focus":
         if (panel) desktop.focus();

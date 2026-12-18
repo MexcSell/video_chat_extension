@@ -2,17 +2,18 @@
 (async () => {
   const { os } = await chrome.runtime.getPlatformInfo();
   document.getElementById("install").textContent = (os === "win" ? "py -3" : "python3") + " install.py " + chrome.runtime.id;
-  const s = await chrome.storage.local.get(["opacity", "windowOpacity", "windowSplit", "windowRail", "theme", "method", "textSize", "spacing", "hideConversation"]);
+  const s = await chrome.storage.local.get(["opacity", "windowOpacity", "windowSplit", "windowRail", "theme", "method", "textSize", "spacing", "hideConversation", "autoFit", "questionSize"]);
   const toBg = (msg) => chrome.runtime.sendMessage({ to: "bg", ...msg });
   const host = document.createElement("div");
   document.body.appendChild(host);
   const panel = VCPanel.create({
     root: host.attachShadow({ mode: "open" }), mode: "window",
     opacity: s.opacity ?? s.windowOpacity ?? 0.85, split: s.windowSplit, rail: s.windowRail, theme: s.theme, method: s.method ?? 2, textSize: s.textSize,
-    spacing: s.spacing, hideConversation: s.hideConversation,
+    spacing: s.spacing, hideConversation: s.hideConversation, autoFit: s.autoFit, questionSize: s.questionSize,
     onChange: (p) => chrome.storage.local.set({ ...(p.split && { windowSplit: p.split }), ...(p.rail && { windowRail: p.rail }), ...(p.theme && { theme: p.theme }),
       ...(p.method && { method: p.method }), ...(p.textSize && { textSize: p.textSize }), ...(p.opacity != null && { opacity: p.opacity }),
-      ...(p.spacing != null && { spacing: p.spacing }), ...(p.hideConversation != null && { hideConversation: p.hideConversation }) }),
+      ...(p.spacing != null && { spacing: p.spacing }), ...(p.hideConversation != null && { hideConversation: p.hideConversation }),
+      ...(p.autoFit != null && { autoFit: p.autoFit }), ...(p.questionSize && { questionSize: p.questionSize }), }),
     // Types into the last text box used on a page, in the browser window behind this one.
     onType: text => toBg(text == null ? { type: "type-stop" } : { type: "type", text }),
     onDraft: text => toBg({ type: "draft", text }),
@@ -40,6 +41,8 @@
     if (c.textSize) panel.setTextSize(c.textSize.newValue);
     if (c.spacing) panel.setSpacing(c.spacing.newValue);
     if (c.hideConversation) panel.setHistoryHidden(!!c.hideConversation.newValue);
+    if (c.autoFit) panel.setAutoFit(c.autoFit.newValue);
+    if (c.questionSize) panel.setQuestionSize(c.questionSize.newValue);
   });
   chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "sync" } }).catch(() => {});
 })();

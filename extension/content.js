@@ -13,7 +13,7 @@
 
   async function show() {
     if (host) return;
-    const s = await store.get(["opacity", "windowOpacity", "overlayRect", "overlaySplit", "overlayRail", "theme", "method", "textSize", "spacing", "hideConversation"]);
+    const s = await store.get(["opacity", "windowOpacity", "overlayRect", "overlaySplit", "overlayRail", "theme", "method", "textSize", "spacing", "hideConversation", "autoFit", "questionSize"]);
     host = document.createElement("div");
     host.style.cssText = "all:initial;position:fixed;z-index:2147483647;top:0;left:0;width:0;height:0";
     document.documentElement.appendChild(host);
@@ -22,10 +22,11 @@
     panel = VCPanel.create({
       root, mode: "overlay",
       opacity: s.opacity ?? s.windowOpacity ?? 0.85, rect: s.overlayRect, split: s.overlaySplit, rail: s.overlayRail, theme: s.theme, method: s.method ?? 2, textSize: s.textSize,
-      spacing: s.spacing, hideConversation: s.hideConversation,
+      spacing: s.spacing, hideConversation: s.hideConversation, autoFit: s.autoFit, questionSize: s.questionSize,
       onChange: (p) => store.set({ ...(p.rect && { overlayRect: p.rect }), ...(p.split && { overlaySplit: p.split }), ...(p.rail && { overlayRail: p.rail }),
         ...(p.theme && { theme: p.theme }), ...(p.method && { method: p.method }), ...(p.textSize && { textSize: p.textSize }), ...(p.opacity != null && { opacity: p.opacity }),
-        ...(p.spacing != null && { spacing: p.spacing }), ...(p.hideConversation != null && { hideConversation: p.hideConversation }) }),
+        ...(p.spacing != null && { spacing: p.spacing }), ...(p.hideConversation != null && { hideConversation: p.hideConversation }),
+        ...(p.autoFit != null && { autoFit: p.autoFit }), ...(p.questionSize && { questionSize: p.questionSize }), }),
       onClose: hide,
       onPopout: () => toBg({ type: "popout" }),
       onClear: case_id => toBg({ type: "offscreen", cmd: { type: "clear", case_id } }),
@@ -65,5 +66,7 @@
     if (ch.textSize && panel) panel.setTextSize(ch.textSize.newValue);
     if (ch.spacing && panel) panel.setSpacing(ch.spacing.newValue);
     if (ch.hideConversation && panel) panel.setHistoryHidden(!!ch.hideConversation.newValue);
+    if (ch.autoFit && panel) panel.setAutoFit(ch.autoFit.newValue);
+    if (ch.questionSize && panel) panel.setQuestionSize(ch.questionSize.newValue);
   });
 })();
