@@ -340,7 +340,7 @@ class App:
         self.button = button
 
         # The bar: connection, Start support, transparency, and the buttons that change the view.
-        bar = themed(tk.Frame(r, padx=8, pady=6), bg="rail")
+        bar = self.bar = themed(tk.Frame(r, padx=8, pady=6), bg="rail")
         bar.pack(fill="x")
         self.dot = themed(tk.Canvas(bar, width=12, height=12, highlightthickness=0), bg="rail")
         self.dot.create_oval(2, 2, 11, 11, fill="#888", outline="", tags="dot")
@@ -358,6 +358,16 @@ class App:
         self.more_button.pack(side="right", padx=(0, 6))
         self.history_button = button(bar, "", self.toggle_history)
         self.history_button.pack(side="right", padx=(0, 6))
+        # The case: which conversation is open, and what can be done with it, at the top where it is found first.
+        # Delete case stands apart on the right, so it is not pressed in place of New.
+        cases = self.cases_bar = themed(tk.Frame(r, padx=8, pady=2), bg="rail")
+        self.case_label = themed(tk.Label(cases, text="", font=self.fonts["bold"], anchor="w"), bg="rail", fg="muted")
+        self.case_label.pack(side="left", padx=(0, 10))
+        self.save_button = button(cases, "Save as text", self.save_text)
+        self.save_button.pack(side="left", padx=(0, 6))
+        button(cases, "New", self.new_case).pack(side="left")
+        self.delete_button = button(cases, "Delete case", self.delete_case)
+        self.delete_button.pack(side="right")
         # How the window looks, always in reach: transparency is changed while the meeting runs behind it.
         look = self.look = themed(tk.Frame(r, padx=8, pady=2), bg="rail")
         look.pack(fill="x")
@@ -478,9 +488,6 @@ class App:
         self.generate_button = button(buttons, "Generate Answer", self.generate)
         for index, b in enumerate((self.ask_button, self.typing_button, self.insert_button, self.generate_button)):
             b.grid(row=0, column=index, padx=2, pady=1, sticky="ew")
-        for index, (text, command) in enumerate((("Save as text", self.save_text), ("New", self.new_case),
-                                                 ("Delete case", self.delete_case))):
-            button(buttons, text, command).grid(row=1, column=index + 1, padx=2, pady=1, sticky="ew")
         self.msg = themed(tk.Label(r, text="", anchor="w", padx=10, font=self.fonts["ui"], wraplength=860, justify="left"),
                           bg="rail", fg="muted")
 
@@ -586,7 +593,7 @@ class App:
     # -- views --
     def show_sign_in(self, message=""):
         self.signed_in = False
-        for widget in (self.body, self.foot, self.msg, self.more):
+        for widget in (self.body, self.foot, self.msg, self.more, self.cases_bar):
             widget.pack_forget()
         self.start.configure(state="disabled")
         self.history_button.pack_forget()
@@ -602,6 +609,7 @@ class App:
         if not self.more_button.winfo_ismapped():
             self.more_button.pack(side="right", padx=(0, 6), after=self.hide_button)
             self.history_button.pack(side="right", padx=(0, 6), after=self.more_button)
+        self.cases_bar.pack(fill="x", before=self.look)
         self.foot.pack(fill="x", side="bottom")
         self.msg.pack(fill="x", side="bottom")
         self.body.pack(fill="both", expand=True)
@@ -875,7 +883,14 @@ class App:
             self.draw_main()
         if dirty & {"all", "item"}:
             self.draw_history()
+        self.draw_case()
         self.status()
+
+    def draw_case(self):
+        case_id = self.conv.case_id
+        self.case_label.configure(text=f"Case {case_id}" if case_id is not None else "New case")
+        self.save_button.configure(state="normal" if self.conv.items else "disabled")
+        self.delete_button.configure(state="normal" if case_id is not None else "disabled")
 
     def shown_item(self):
         return self.conv.item(self.reviewed) if self.reviewed else (self.conv.items[-1] if self.conv.items else None)

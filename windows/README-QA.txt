@@ -93,7 +93,9 @@ The window
   Esc stops it.
   Generate Answer answers what has been said so far. It shows in Manual,
   or while something waits for an answer.
-  Save as text, New and Delete case work as in the console.
+- The case bar, under the top bar, names the open case and has Save as
+  text, New and Delete case. They work as in the console. Delete case is
+  on the right, apart from the others, and asks first.
 
 Keys in every app
 -----------------
