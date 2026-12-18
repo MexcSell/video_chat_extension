@@ -23,7 +23,7 @@ import traceback
 from tkinter import filedialog, messagebox, ttk
 
 import qa_core as core
-from qa_core import MAX_FILES, MAX_SENTENCES, MIN_OPACITY, MODES, SIGN, SPACING
+from qa_core import EFFORTS, MAX_FILES, MAX_SENTENCES, MIN_OPACITY, MODES, SIGN, SPACING, sentences_label
 from voice_core import APP_DIR, ServiceClient, ServiceError, typing_delays
 from win_input import INPUT, INPUT_KEYBOARD, IS_WINDOWS, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, \
     MOD_SHIFT, Typer, TypingError, _INPUTUNION
@@ -161,6 +161,11 @@ SHELL = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", 
 
 
 SHOWN_HERE = "Support goes on in its own case."  # A case picked while support runs is shown in this window only.
+
+
+def packed(widget):
+    """Shown by pack: true at once, also while the window is hidden (winfo_ismapped waits until it is drawn)."""
+    return widget.winfo_manager() == "pack"
 
 
 def window_class(window):
@@ -350,6 +355,13 @@ class App:
         # The bar: connection, Start support, transparency, and the buttons that change the view.
         bar = self.bar = themed(tk.Frame(r, padx=8, pady=6), bg="rail")
         bar.pack(fill="x")
+        # The buttons on the right are packed first: a long state gives way to them, as in the web panel.
+        self.hide_button = button(bar, "Hide", self.hide)
+        self.hide_button.pack(side="right")
+        self.more_button = button(bar, "Settings", self.toggle_settings)
+        self.more_button.pack(side="right", padx=(0, 6))
+        self.history_button = button(bar, "", self.toggle_history)
+        self.history_button.pack(side="right", padx=(0, 6))
         self.dot = themed(tk.Canvas(bar, width=12, height=12, highlightthickness=0), bg="rail")
         self.dot.create_oval(2, 2, 11, 11, fill="#888", outline="", tags="dot")
         self.dot.pack(side="left")
@@ -360,19 +372,16 @@ class App:
         self.level_bar = themed(tk.Canvas(bar, width=60, height=8, highlightthickness=0), bg="edge")
         self.level_bar.create_rectangle(0, 0, 0, 8, fill="#4caf7d", outline="", tags="level")
         self.level_bar.pack(side="left", padx=(8, 0))
-        self.hide_button = button(bar, "Hide", self.hide)
-        self.hide_button.pack(side="right")
-        self.more_button = button(bar, "Settings", self.toggle_settings)
-        self.more_button.pack(side="right", padx=(0, 6))
-        self.history_button = button(bar, "", self.toggle_history)
-        self.history_button.pack(side="right", padx=(0, 6))
         # The case: which conversation is open, and what can be done with it, at the top where it is found first.
         # Delete case stands apart on the right, so it is not pressed in place of New.
         cases = self.cases_bar = themed(tk.Frame(r, padx=8, pady=2), bg="rail")
-        # Video chat case: the account's cases, newest first. Picking one opens it in every window, and the next
-        # Start support continues it.
+        self.delete_button = button(cases, "Delete case", self.delete_case)
+        self.delete_button.pack(side="right", padx=(10, 0))
+        # Video chat case: the account's cases, newest first. Picking one opens it in every window. Start support
+        # continues the case shown here; it makes a new case only when the account has none.
         themed(tk.Label(cases, text="Video chat case", font=self.fonts["ui"]), bg="rail", fg="muted").pack(side="left", padx=(0, 4))
         self.case_var = tk.StringVar(value="New case")
+        self.case_label = "New case"  # The picker's whole label; case_var holds what fits.
         self.case_menu = tk.OptionMenu(cases, self.case_var, "New case")
         self.case_menu.configure(relief="flat", bd=0, highlightthickness=0, font=self.fonts["bold"], anchor="w")
         themed(self.case_menu, bg="button", fg="ink", activebackground="active", activeforeground="ink")
@@ -381,11 +390,12 @@ class App:
         self.save_button = button(cases, "Save as text", self.save_text)
         self.save_button.pack(side="left", padx=(0, 6))
         button(cases, "New", self.new_case).pack(side="left")
-        self.delete_button = button(cases, "Delete case", self.delete_case)
-        self.delete_button.pack(side="right")
+        cases.bind("<Configure>", lambda _: self.fit_case_label())
         # How the window looks, always in reach: transparency is changed while the meeting runs behind it.
         look = self.look = themed(tk.Frame(r, padx=8, pady=2), bg="rail")
         look.pack(fill="x")
+        self.compact = False  # A small window: the look row moves under Settings, so the answer keeps its room.
+        r.bind("<Configure>", self.resized, add="+")
 
         def slider(parent, low, high, command, length):
             return themed(tk.Scale(parent, from_=low, to=high, orient="horizontal", length=length, showvalue=False,
@@ -420,7 +430,8 @@ class App:
         # Settings: the account's answer settings, and how this window looks.
         self.more = themed(tk.Frame(r, padx=8, pady=4), bg="rail")
         self.mode_var = tk.StringVar(value="current")
-        self.sentences_var = tk.StringVar(value="3")
+        self.sentences_var = tk.StringVar(value=sentences_label(3))
+        self.effort_var = tk.StringVar(value=EFFORTS["low"])
         self.speaker_var = tk.StringVar(value=self.settings["speaker"] or "Default speakers")
         self.theme_var = tk.StringVar(value=self.settings["theme"])
         self.type_key_var = tk.StringVar(value=KEY_LABEL.get(self.settings["typing_hotkey"], "None"))
@@ -439,25 +450,27 @@ class App:
             return widget
         self.mode_menu = menu(self.mode_var, list(MODES.values()), self.set_mode)
         labeled("Answer generation", self.mode_menu, 0, 0)
-        labeled("Answer length", menu(self.sentences_var, [str(n) for n in range(1, MAX_SENTENCES + 1)],
+        labeled("Answer length", menu(self.sentences_var, [sentences_label(n) for n in range(1, MAX_SENTENCES + 1)],
                                       self.set_sentences), 0, 2)
-        self.speaker_menu = menu(self.speaker_var, ["Default speakers"], self.set_speaker)
-        labeled("Call audio from", self.speaker_menu, 1, 0)
+        labeled("Depth of thinking", menu(self.effort_var, list(EFFORTS.values()), self.set_effort), 1, 0)
         labeled("Theme", menu(self.theme_var, ["dark", "light"], self.set_theme), 1, 2)
-        labeled("Typing key", menu(self.type_key_var, list(KEY_LABEL.values()), lambda v: self.set_key("typing_hotkey", v)), 2, 0)
-        labeled("Generate Answer key", menu(self.gen_key_var, list(KEY_LABEL.values()),
-                                            lambda v: self.set_key("generate_hotkey", v)), 2, 2)
+        # Capture-Image and Capture-Video: the program last used (the standard), or every screen.
+        self.capture_var = tk.StringVar(value=core.CAPTURE_AREAS[self.settings["capture_area"]])
+        labeled("Capture", menu(self.capture_var, list(core.CAPTURE_AREAS.values()), self.set_capture_area), 2, 0)
         self.auto_fit_var = tk.BooleanVar(value=self.settings["auto_fit"])
         themed(tk.Checkbutton(self.more, text="Fit question and answer automatically", variable=self.auto_fit_var,
                               command=self.set_auto_fit, font=self.fonts["ui"], bd=0, highlightthickness=0),
                bg="rail", fg="ink", selectcolor="entry", activebackground="rail", activeforeground="ink").grid(
-            row=3, column=0, columnspan=2, sticky="w", pady=2)
-        # Capture-Image and Capture-Video: the program last used (the standard), or every screen.
-        self.capture_var = tk.StringVar(value=core.CAPTURE_AREAS[self.settings["capture_area"]])
-        labeled("Capture", menu(self.capture_var, list(core.CAPTURE_AREAS.values()), self.set_capture_area), 3, 2)
+            row=2, column=2, columnspan=2, sticky="w", pady=2)
+        # What only this program has: the call's sound, keys that work in every app, and its sign-in.
+        self.speaker_menu = menu(self.speaker_var, ["Default speakers"], self.set_speaker)
+        labeled("Call audio from", self.speaker_menu, 3, 0)
+        labeled("Typing key", menu(self.type_key_var, list(KEY_LABEL.values()), lambda v: self.set_key("typing_hotkey", v)), 3, 2)
+        labeled("Generate Answer key", menu(self.gen_key_var, list(KEY_LABEL.values()),
+                                            lambda v: self.set_key("generate_hotkey", v)), 4, 0)
         self.account_label = themed(tk.Label(self.more, text="", font=self.fonts["ui"]), bg="rail", fg="muted")
-        self.account_label.grid(row=4, column=0, columnspan=2, sticky="w")
-        button(self.more, "Sign out", self.sign_out).grid(row=4, column=2, sticky="w")
+        self.account_label.grid(row=5, column=0, columnspan=2, sticky="w")
+        button(self.more, "Sign out", self.sign_out).grid(row=5, column=2, sticky="w")
 
         # The questions and answers: the one in view on the left, the conversation on the right.
         self.body = themed(tk.PanedWindow(r, orient="horizontal", sashwidth=5, bd=0), bg="edge")
@@ -498,7 +511,24 @@ class App:
                bg="rail", fg="muted").pack(fill="x")
         self.history = self.text_box(self.rail, height=10, roles={"bg": "rail", "fg": "ink"})
         self.history.configure(padx=10, font=self.fonts["small"])
-        self.scroll_bar(self.history, "rail").pack(side="right", fill="y")
+        rail_bar = self.scroll_bar(self.history, "rail")
+        rail_bar.pack(side="right", fill="y")
+        # The conversation keeps its latest question in view while it is scrolled to the end, also when the window
+        # is shown or resized, as the web panel's does.
+        self.rail_at_end, self.rail_sizing = True, False
+
+        def rail_scrolled(first, last):
+            rail_bar.set(first, last)
+            if not self.rail_sizing:
+                self.rail_at_end = float(last) > 0.98
+
+        def rail_sized(_):
+            if self.rail_at_end:
+                self.rail_sizing = True
+                self.rail_to_end()
+                self.history.after_idle(lambda: (self.rail_to_end(), setattr(self, "rail_sizing", False)))
+        self.history.configure(yscrollcommand=rail_scrolled)
+        self.history.bind("<Configure>", rail_sized)
         self.history.pack(side="left", fill="both", expand=True)
         self.body.add(self.main, stretch="always", minsize=300)
         self.body.add(self.rail, width=260, minsize=160)
@@ -520,18 +550,26 @@ class App:
         self.ask_box.bind("<Return>", self.enter)
         self.ask_box.bind("<<Paste>>", self.paste)
         self.ask_box.bind("<<Modified>>", self.grow)
-        self.ask_button = button(buttons, "Ask", self.ask)
-        self.typing_button = button(buttons, "Typing", self.type_now)
-        self.insert_button = button(buttons, "Insert", self.insert)
-        self.generate_button = button(buttons, "Generate Answer", self.generate)
-        for index, b in enumerate((self.ask_button, self.typing_button, self.insert_button, self.generate_button)):
-            b.grid(row=0, column=index, padx=2, pady=1, sticky="ew")
+        # What the box is for, while it is empty, as the web panel's placeholder.
+        self.ask_hint = themed(tk.Label(self.ask_box, text="Type a question… (Enter asks, Shift+Enter: new line)",
+                                        font=self.fonts["ui"], anchor="w", cursor="xterm"), bg="entry", fg="muted")
+        self.ask_hint.bind("<Button-1>", lambda _: self.ask_box.focus_set())
+        self.ask_hint.place(x=12, y=6)
+        answers, files = (themed(tk.Frame(buttons), bg="rail") for _ in range(2))
+        answers.pack(anchor="e")
+        files.pack(anchor="e")
+        self.ask_button = button(answers, "Ask", self.ask)
+        self.typing_button = button(answers, "Typing", self.type_now)
+        self.insert_button = button(answers, "Insert", self.insert)
+        self.generate_button = button(answers, "Generate Answer", self.generate)
+        for b in (self.ask_button, self.typing_button, self.insert_button, self.generate_button):
+            b.pack(side="left", padx=2, pady=1)
         # Files in the question: one from this computer, or a capture of this computer's screen or sound.
-        self.add_button = button(buttons, "Add file", self.add_file)
-        self.capture_buttons = {kind: button(buttons, "Capture-" + kind.capitalize(), lambda k=kind: self.capture_file(k))
+        self.add_button = button(files, "Add file", self.add_file)
+        self.capture_buttons = {kind: button(files, "Capture-" + kind.capitalize(), lambda k=kind: self.capture_file(k))
                                 for kind in ("image", "audio", "video")}
-        for index, b in enumerate((self.add_button, *self.capture_buttons.values())):
-            b.grid(row=1, column=index, padx=2, pady=1, sticky="ew")
+        for b in (self.add_button, *self.capture_buttons.values()):
+            b.pack(side="left", padx=2, pady=1)
         self.msg = themed(tk.Label(r, text="", anchor="w", padx=10, font=self.fonts["ui"], wraplength=860, justify="left"),
                           bg="rail", fg="muted")
 
@@ -630,6 +668,8 @@ class App:
             box.tag_configure("a", foreground=t["ink"], lmargin1=10, lmargin2=10)
             box.tag_configure("picked", background=t["code"])
             box.tag_configure("muted", foreground=t["muted"])
+            for tag in ("strong", "em", "code", "codeblock", "h", "err", "muted", "picked"):
+                box.tag_raise(tag)   # Over "q" and "a", which are configured after them.
             box.tag_raise("sel")
         self.apply_spacing()
         self.draw_files()
@@ -645,6 +685,7 @@ class App:
         self.start.configure(state="disabled")
         self.history_button.pack_forget()
         self.more_button.pack_forget()
+        self.place_look()
         self.login.pack(fill="both", expand=True)
         self.login_msg.configure(text=message, fg=self.theme["err"] if message else self.theme["muted"])
         self.status("Signed out")
@@ -653,10 +694,11 @@ class App:
     def show_qa(self):
         self.login.pack_forget()
         self.start.configure(state="normal")
-        if not self.more_button.winfo_ismapped():
+        if not packed(self.more_button):
             self.more_button.pack(side="right", padx=(0, 6), after=self.hide_button)
             self.history_button.pack(side="right", padx=(0, 6), after=self.more_button)
-        self.cases_bar.pack(fill="x", before=self.look)
+        self.place_look()
+        self.cases_bar.pack(fill="x", after=self.bar)
         self.foot.pack(fill="x", side="bottom")
         self.msg.pack(fill="x", side="bottom")
         self.body.pack(fill="both", expand=True)
@@ -684,11 +726,49 @@ class App:
             self.save()
 
     def toggle_settings(self):
-        if self.more.winfo_ismapped():
+        if packed(self.more):
             self.more.pack_forget()
         elif self.signed_in:
-            self.more.pack(fill="x", after=self.look)
+            self.more.pack(fill="x", after=self.look if packed(self.look) else self.cases_bar)
             self.load_speakers()
+        self.place_look()
+
+    def resized(self, event):
+        """Under 560 x 420, as the web panel: Transparency, Text size and Spacing move under Settings."""
+        if event.widget is not self.root:
+            return
+        compact = event.width < 560 or event.height < 420
+        if compact != self.compact:
+            self.compact = compact
+            self.place_look()
+
+    def place_look(self):
+        """The look row: always under the case bar, or only with Settings in a small window."""
+        show = not self.signed_in or not self.compact or packed(self.more)
+        if show and not packed(self.look):
+            if packed(self.more):
+                self.look.pack(fill="x", before=self.more)
+            elif packed(self.cases_bar):
+                self.look.pack(fill="x", after=self.cases_bar)
+            else:
+                self.look.pack(fill="x", after=self.bar)
+        elif not show and packed(self.look):
+            self.look.pack_forget()
+
+    def fit_case_label(self):
+        """The picker shows as much of the case's label as fits beside Save as text, New and Delete case."""
+        bar = self.cases_bar
+        if not bar.winfo_ismapped():
+            return
+        others = sum(w.winfo_reqwidth() + 16 for w in bar.winfo_children() if w is not self.case_menu)
+        room = max(80, bar.winfo_width() - others - 40)
+        font, text = self.fonts["bold"], self.case_label
+        if font.measure(text) > room:
+            while text and font.measure(text + "…") > room:
+                text = text[:-1]
+            text = text.rstrip(" ·") + "…"
+        if self.case_var.get() != text:
+            self.case_var.set(text)
 
     def toggle_history(self):
         self.settings["hide_conversation"] = not self.settings["hide_conversation"]
@@ -964,8 +1044,8 @@ class App:
         self.dirty.add("cases")
 
     def pick_case(self, case_id):
-        """Picked: opened for the whole account, also the case on screen when nothing was picked. While support runs it
-        is only shown here, and the live case's questions wait until it is picked again."""
+        """Picked: opened for the whole account, unless it is open already. While support runs it is only shown here,
+        and the live case's questions wait until it is picked again."""
         live = bool(self.support) or self.conv.listening
         if case_id == self.conv.case_id and (live or self.case_list.get("continues") == case_id):
             return
@@ -977,7 +1057,7 @@ class App:
             self.work(lambda: self.client.json("GET", f"/api/cases/{case_id}"), shown)
         else:
             self.work(lambda: core.open_case(self.client, case_id), lambda _: self.message(
-                f"Case {case_id} is open. Start support continues it; New starts a fresh case."))
+                f"Case {case_id} is open. Start support continues it."))
         self.drawn_cases = None   # Until the case comes, the picker shows the one on screen.
         self.dirty.add("cases")
 
@@ -985,7 +1065,8 @@ class App:
         dirty, self.dirty = self.dirty, set()
         if dirty & {"settings", "all"}:
             self.mode_var.set(MODES.get(self.conv.mode, MODES["current"]))
-            self.sentences_var.set(str(self.conv.sentences))
+            self.sentences_var.set(sentences_label(self.conv.sentences))
+            self.effort_var.set(EFFORTS.get(self.conv.effort, EFFORTS["low"]))
         if dirty & {"all", "item", "live", "listening"}:
             self.draw_main()
         if dirty & {"all", "item"}:
@@ -996,8 +1077,10 @@ class App:
     def draw_case(self):
         case_id = self.conv.case_id
         cases, recording = self.case_list.get("cases") or [], self.case_list.get("recording")
-        continues, live = self.case_list.get("continues"), bool(self.support) or self.conv.listening
-        key = (case_id, recording, continues, live, tuple((c["id"], c.get("turns")) for c in cases))
+        live = bool(self.support) or self.conv.listening
+        # Start support here continues the case on screen (toggle_support names it), so that is the one marked.
+        continues = None if live else case_id
+        key = (case_id, recording, live, tuple((c["id"], c.get("turns")) for c in cases))
         if key != self.drawn_cases:
             self.drawn_cases = key
             menu = self.case_menu["menu"]
@@ -1006,11 +1089,9 @@ class App:
                 menu.add_command(label=core.case_choice(case, recording, continues),
                                  command=lambda cid=case["id"]: self.pick_case(cid))
             shown = next((c for c in cases if c["id"] == case_id), None)
-            # Shown but not continued: what Start support does instead. Picking the case from the list opens it.
-            tag = "" if not shown or live or recording is not None or continues == case_id else \
-                f"Start support continues Case {continues}" if continues is not None else "Start support begins a new case"
-            self.case_var.set(core.case_choice(shown, recording, continues, tag) if shown
-                              else f"Case {case_id}" if case_id is not None else "New case")
+            self.case_label = (core.case_choice(shown, recording, continues) if shown
+                               else f"Case {case_id}" if case_id is not None else "New case")
+            self.fit_case_label()
         self.save_button.configure(state="normal" if self.conv.items else "disabled")
         self.delete_button.configure(state="normal" if case_id is not None else "disabled")
 
@@ -1132,7 +1213,7 @@ class App:
     def draw_history(self):
         box = self.history
         top = box.yview()
-        at_bottom = top[1] > 0.98
+        at_bottom = self.rail_at_end or top[1] > 0.98
         box.configure(state="normal")
         box.delete("1.0", "end")
         if not self.conv.items:
@@ -1148,9 +1229,18 @@ class App:
                 box.insert("end", "…\n", ("a", "muted"))
         box.configure(state="disabled")
         if at_bottom:
-            box.see("end")
+            self.rail_to_end()
         else:
             box.yview_moveto(top[0])
+
+    def rail_to_end(self):
+        """The conversation scrolled to its latest question. Tk measures wrapped lines later, so they are measured first
+        (sync), or the end would be missed."""
+        try:
+            self.history.tk.call(self.history._w, "sync")
+        except tk.TclError:
+            pass
+        self.history.yview_moveto(1.0)
 
     def pick(self, event):
         index = self.history.index(f"@{event.x},{event.y}")
@@ -1175,9 +1265,7 @@ class App:
             elif self.conv.listening:
                 text = "Support is running elsewhere (the browser extension)"
             elif self.events and self.events.ws:
-                continues = self.case_list.get("continues")
-                text = " · ".join(filter(None, ["Connected", self.settings["username"],
-                                                continues is not None and f"Start support continues Case {continues}"]))
+                text = "Connected"
             else:
                 text = "Connecting…"
         self.state_label.configure(text=text)
@@ -1207,6 +1295,10 @@ class App:
 
     def grow(self, _=None):
         self.ask_box.edit_modified(False)
+        if self.box_text():
+            self.ask_hint.place_forget()
+        elif not self.ask_hint.winfo_ismapped():
+            self.ask_hint.place(x=12, y=6)
         lines = display_lines(self.ask_box)
         self.ask_box.configure(height=max(2, min(8, lines)))
 
@@ -1273,7 +1365,15 @@ class App:
         self.work(lambda: self.client.json("PUT", "/api/mode", {"mode": mode}), done)
 
     def set_sentences(self, value):
-        self.work(lambda: self.client.json("PUT", "/api/sentences", {"sentences": int(value)}))
+        self.work(lambda: self.client.json("PUT", "/api/sentences", {"sentences": int(value.split()[0])}))
+
+    def set_effort(self, label):
+        effort = next((k for k, v in EFFORTS.items() if v == label), "low")
+
+        def back(err):
+            self.effort_var.set(EFFORTS.get(self.conv.effort, EFFORTS["low"]))
+            self.message(str(err), True)
+        self.work(lambda: self.client.json("PUT", "/api/effort", {"effort": effort}), fail=back)
 
     def save_text(self):
         turns = self.conv.items
@@ -1645,10 +1745,11 @@ class App:
         self.message("Starting…")
         self.audio_level = 0.0
         this = {}  # The callbacks name their own run, so a late one never touches the next Start support.
+        # It goes on in the case on screen, which opens in every window; a new case only when there is none.
         this["support"] = self.support = core.Support(
             self.client, on_waiting=lambda text: self.post(self.support_waiting, this, text),
             on_ready=lambda case_id: self.post(self.support_ready, this),
-            on_end=lambda error: self.post(self.support_ended, this, error))
+            on_end=lambda error: self.post(self.support_ended, this, error), case_id=self.conv.case_id)
         self.tray.live(True)
         self.status()
 

@@ -63,10 +63,10 @@ in the meeting, as a browser tab's sound is for the extension. It never
 opens the microphone, and it changes no sound setting. While it listens, a small bar next to the button
 moves with the call's sound. If the call plays through headphones or
 another device, choose it under Settings > Call audio from.
-Start support begins a new case, unless a case was picked under Video
-chat case: then it continues that case, each time, so one meeting can go
-on over several runs. New starts a fresh case, and the next Start support
-goes on in it. This works as in the extension and on the website.
+Start support continues the case on screen, the one Video chat case
+shows, each time, so one meeting can go on over several runs. It makes
+no new case; only an account with no case yet gets one. To start afresh,
+press New first. This works as in the extension and on the website.
 
 The window
 ----------
@@ -75,11 +75,13 @@ The window
   gets hard to find, choose Make the window solid in the tray menu.
 - Text size, Spacing and Always on top are next to it. Spacing is the
   room between the question and its answer, and between the questions
-  and answers of the conversation. Settings has
-  the theme (dark
-  or light), the account's Answer generation and Answer length, the call
-  audio and the keys. Answer generation and Answer length are the same
-  settings as in the extension and the console.
+  and answers of the conversation. In a window under 560 x 420 they move
+  under Settings, so the answer keeps its room. Settings has the
+  account's Answer generation, Answer length and Depth of thinking, then
+  the theme (dark or light), Capture and Fit question and answer
+  automatically, in the same order as in the extension and the console,
+  and then what only this program has: the call audio, the keys and
+  Sign out. The account's settings are the same everywhere.
 - The latest question is at the top and its answer below. While the
   other person speaks, their words show in the question's place as they
   are recognized, in italics with a cursor, until they become the
@@ -140,9 +142,8 @@ The window
   first, with when each began and how many questions it has. Pick one
   to read it again: it opens in every window of the account (the
   website, the extension, this program), questions go to it, and Start
-  support continues it. The picker and the status line say which case
-  Start support continues; when it is not the case on screen, pick that
-  case from the list to continue it. While support runs, a picked case
+  support continues it. The picker marks it "Start support continues
+  it". While support runs, a picked case
   is shown in this window only, and support goes on in its own case;
   after support stops, pick it again to open it.
   Save as text, New and Delete case work as in the console. Delete case

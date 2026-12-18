@@ -10,16 +10,12 @@ const request = async (url, method, data) => {
 const panel = VCPanel.create({
   root: host.attachShadow({mode: "open"}), mode: "window", theme: localStorage.theme,
   opacity: localStorage.opacity ?? 1,   // 1 solid, 0 completely transparent.
-  // Laid out as the website's Questions & answers: the question and its answer, with no Layout to choose here.
-  layoutChoice: false,
   textSize: (() => { try { return JSON.parse(localStorage.textSize || "null"); } catch { return null; } })(),
-  split: +localStorage.split || 50,
   spacing: localStorage.spacing, hideConversation: localStorage.getItem("vca.hideConversation") === "1",
   // The conversation's width (dragging the divider) is this window's own.
   rail: +localStorage.rail || null,
   autoFit: localStorage.autoFit !== "0", captureArea: localStorage.getItem("vca.captureArea"), questionSize: +localStorage.questionSize || null,
   onChange: p => {
-    if (p.split) localStorage.split = p.split;
     if (p.rail) localStorage.rail = p.rail;
     if (p.autoFit != null) localStorage.autoFit = p.autoFit ? "1" : "0";
     if (p.captureArea) localStorage.setItem("vca.captureArea", p.captureArea);
@@ -55,11 +51,13 @@ const panel = VCPanel.create({
   },
   onInsert: (text, case_id) => request("/api/insert", "POST", {text, case_id}),
   onNew: () => request("/api/cases", "POST", {}),
-  // Video chat case: picking one opens it in every window, and the next Start support continues it.
+  // Video chat case: picking one opens it in every window, and Start support continues it.
   onCases: () => request("/api/cases", "GET"),
   onCase: id => request("/api/cases/" + id, "GET"),
   onOpenCase: id => request("/api/cases/" + id + "/open", "POST", {}),
   onSentences: sentences => request("/api/sentences", "PUT", {sentences}),
+  onMode: mode => request("/api/mode", "PUT", {mode}),
+  onEffort: effort => request("/api/effort", "PUT", {effort}),
   beginMove: async () => { let x = 0, y = 0; return (dx, dy) => { window.moveBy(dx-x,dy-y); x=dx; y=dy; }; },
 });
 // Hide or Show conversation pressed on the website's page while this window is open.

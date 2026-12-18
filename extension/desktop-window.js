@@ -1,5 +1,5 @@
 // Chrome owns the Q&A session. The native companion only renders the panel and forwards its controls.
-const WINDOW_SETTINGS = ["opacity", "windowSplit", "windowRail", "theme", "method", "textSize", "spacing", "hideConversation", "autoFit", "questionSize", "captureArea"];
+const WINDOW_SETTINGS = ["opacity", "windowRail", "theme", "textSize", "spacing", "hideConversation", "autoFit", "questionSize", "captureArea"];
 let desktopPort;
 let openingPopout;
 
@@ -26,7 +26,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 async function desktopCommand(cmd) {
   if (["type", "type-stop", "draft"].includes(cmd?.type) ||
-      (cmd?.type === "offscreen" && ["sync", "ask", "insert", "new", "generate", "clear", "sentences", "attach-part", "detach", "capture", "cases", "case", "open-case"].includes(cmd.cmd?.type))) {
+      (cmd?.type === "offscreen" && ["sync", "ask", "insert", "new", "generate", "clear", "sentences", "mode", "effort", "attach-part", "detach", "capture", "cases", "case", "open-case"].includes(cmd.cmd?.type))) {
     return backgroundCommand(cmd);
   }
   return { error: "Unknown window command" };
