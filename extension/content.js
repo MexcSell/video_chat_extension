@@ -13,7 +13,7 @@
 
   async function show() {
     if (host) return;
-    const s = await store.get(["opacity", "windowOpacity", "overlayRect", "overlaySplit", "overlayRail", "theme", "method", "textSize", "spacing", "hideConversation", "autoFit", "questionSize"]);
+    const s = await store.get(["opacity", "windowOpacity", "overlayRect", "overlaySplit", "overlayRail", "theme", "method", "textSize", "spacing", "hideConversation", "autoFit", "questionSize", "captureArea"]);
     host = document.createElement("div");
     host.style.cssText = "all:initial;position:fixed;z-index:2147483647;top:0;left:0;width:0;height:0";
     document.documentElement.appendChild(host);
@@ -22,11 +22,12 @@
     panel = VCPanel.create({
       root, mode: "overlay",
       opacity: s.opacity ?? s.windowOpacity ?? 0.85, rect: s.overlayRect, split: s.overlaySplit, rail: s.overlayRail, theme: s.theme, method: s.method ?? 2, textSize: s.textSize,
-      spacing: s.spacing, hideConversation: s.hideConversation, autoFit: s.autoFit, questionSize: s.questionSize,
+      spacing: s.spacing, hideConversation: s.hideConversation, autoFit: s.autoFit, questionSize: s.questionSize, captureArea: s.captureArea,
       onChange: (p) => store.set({ ...(p.rect && { overlayRect: p.rect }), ...(p.split && { overlaySplit: p.split }), ...(p.rail && { overlayRail: p.rail }),
         ...(p.theme && { theme: p.theme }), ...(p.method && { method: p.method }), ...(p.textSize && { textSize: p.textSize }), ...(p.opacity != null && { opacity: p.opacity }),
         ...(p.spacing != null && { spacing: p.spacing }), ...(p.hideConversation != null && { hideConversation: p.hideConversation }),
-        ...(p.autoFit != null && { autoFit: p.autoFit }), ...(p.questionSize && { questionSize: p.questionSize }), }),
+        ...(p.autoFit != null && { autoFit: p.autoFit }), ...(p.questionSize && { questionSize: p.questionSize }),
+        ...(p.captureArea && { captureArea: p.captureArea }), }),
       onClose: hide,
       onPopout: () => toBg({ type: "popout" }),
       onClear: case_id => toBg({ type: "offscreen", cmd: { type: "clear", case_id } }),
@@ -35,7 +36,7 @@
       // Files in the question box and Capture-…: the extension uploads them and captures this computer.
       onAttach: file => VCPanel.sendInParts(file, part => toBg({ type: "offscreen", cmd: { type: "attach-part", ...part } })),
       onDetach: id => toBg({ type: "offscreen", cmd: { type: "detach", id } }),
-      onCapture: (kind, action, run) => toBg({ type: "offscreen", cmd: { type: "capture", kind, action, run } }),
+      onCapture: (kind, action, run, area) => toBg({ type: "offscreen", cmd: { type: "capture", kind, action, run, area } }),
       onInsert: (text, case_id) => toBg({ type: "offscreen", cmd: { type: "insert", text, case_id } }),
       onNew: () => toBg({ type: "offscreen", cmd: { type: "new" } }),
       onCases: () => toBg({ type: "offscreen", cmd: { type: "cases" } }),
@@ -75,5 +76,6 @@
     if (ch.hideConversation && panel) panel.setHistoryHidden(!!ch.hideConversation.newValue);
     if (ch.autoFit && panel) panel.setAutoFit(ch.autoFit.newValue);
     if (ch.questionSize && panel) panel.setQuestionSize(ch.questionSize.newValue);
+    if (ch.captureArea && panel) panel.setCaptureArea(ch.captureArea.newValue);
   });
 })();

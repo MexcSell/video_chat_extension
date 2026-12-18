@@ -1,5 +1,5 @@
 // Chrome owns the Q&A session. The native companion only renders the panel and forwards its controls.
-const WINDOW_SETTINGS = ["opacity", "windowSplit", "windowRail", "theme", "method", "textSize", "spacing", "hideConversation", "autoFit", "questionSize"];
+const WINDOW_SETTINGS = ["opacity", "windowSplit", "windowRail", "theme", "method", "textSize", "spacing", "hideConversation", "autoFit", "questionSize", "captureArea"];
 let desktopPort;
 let openingPopout;
 

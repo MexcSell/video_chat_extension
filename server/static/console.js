@@ -7,7 +7,7 @@ const panel = VCPanel.create({
   root: $("panel").attachShadow({mode: "open"}), mode: "embedded", theme: stored("vca.theme") || "dark",
   method: +stored("vca.method") || 2, spacing: stored("vca.spacing"), hideConversation: stored("vca.hideConversation") === "1",
   rail: +stored("vca.rail") || null,
-  autoFit: stored("vca.autoFit") !== "0", questionSize: +stored("vca.questionSize") || null,
+  autoFit: stored("vca.autoFit") !== "0", captureArea: stored("vca.captureArea"), questionSize: +stored("vca.questionSize") || null,
   textSize: (() => { try { return JSON.parse(stored("vca.textSize") || "null"); } catch { return null; } })(),
   onChange: p => {
     try {
@@ -17,6 +17,7 @@ const panel = VCPanel.create({
       if (p.spacing != null) localStorage.setItem("vca.spacing", p.spacing);
       if (p.rail) localStorage.setItem("vca.rail", p.rail);
       if (p.autoFit != null) localStorage.setItem("vca.autoFit", p.autoFit ? "1" : "0");
+      if (p.captureArea) localStorage.setItem("vca.captureArea", p.captureArea);
       if (p.questionSize) localStorage.setItem("vca.questionSize", p.questionSize);
       if (p.hideConversation != null) localStorage.setItem("vca.hideConversation", p.hideConversation ? "1" : "0");
     } catch {}
@@ -28,7 +29,7 @@ const panel = VCPanel.create({
   onDetach: id => api("/api/attachments/" + id, "DELETE").catch(() => {}),
   // Capture-Image/Audio/Video: the browser extension signed in to this account captures its computer, after Chrome
   // asks there which screen to share. The file comes back as a capture_done event. Never for an account in View as.
-  onCapture: async (kind, action, run) => ({pending: (await api("/api/capture", "POST", {kind, action, ...(run && {run})})).run}),
+  onCapture: async (kind, action, run, area) => ({pending: (await api("/api/capture", "POST", {kind, action, area, ...(run && {run})})).run}),
   onGenerate: case_id => api("/api/generate", "POST", {case_id}),
   // Typing: the browser extension signed in to this account types the box's text, like a person, into the text
   // box last used on a page in its browser. The end of the run comes back as a typing_done event.
@@ -527,7 +528,10 @@ $("learnForm").onsubmit = async e => {
   finally { $("learn").disabled = false; }
 };
 // Hide or Show conversation pressed in the Q&A window (Open window) of this browser: this page follows.
-window.addEventListener("storage", e => { if (e.key === "vca.hideConversation") panel.setHistoryHidden(e.newValue === "1"); });
+window.addEventListener("storage", e => {
+  if (e.key === "vca.hideConversation") panel.setHistoryHidden(e.newValue === "1");
+  if (e.key === "vca.captureArea") panel.setCaptureArea(e.newValue);   // Settings > Capture, in the other window.
+});
 // F8 is Typing and F9 Generate Answer on this page too; Esc stops a run of Typing.
 document.addEventListener("keydown", e => {
   if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !me) return;

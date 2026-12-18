@@ -162,7 +162,13 @@ function fromWindow(run, wait) {
 }
 // The capture window's result: for whoever waits for it, or else (a recording that stopped by itself, or a closed
 // window) for the question box as a capture_done event.
+const endedRuns = new Set();   // runs whose final result came: a later one (the window closing after it) is ignored
 function windowResult(run, result) {
+  if (endedRuns.has(run)) return;
+  if (!result.recording) {
+    endedRuns.add(run);
+    if (endedRuns.size > 200) endedRuns.delete(endedRuns.values().next().value);
+  }
   const resolve = windowWaits.get(run);
   if (resolve) { windowWaits.delete(run); resolve(result); return; }
   if (result.recording) return;
@@ -205,7 +211,7 @@ async function uploadFile(blob, name) {
 // Capture-Audio pressed in this extension while support runs records the call it already hears. Pressed on the
 // website (website), every capture goes through the capture window: Chrome asks here which screen or tab to share,
 // and the window shows the recording until it stops.
-async function captureFile(kind, action, run, website = false) {
+async function captureFile(kind, action, run, website = false, area = "window") {
   if (!["image", "audio", "video"].includes(kind)) throw new Error("Unknown capture");
   if (!token) throw new Error("Sign in first");
   if (action === "stop") {
@@ -226,7 +232,7 @@ async function captureFile(kind, action, run, website = false) {
   const call = capture?.stream?.getAudioTracks().filter(track => track.readyState === "live") || [];
   if (kind === "audio" && call.length && !website) { recordCall(run, call); return {recording: true, run}; }
   const chosen = fromWindow(run, CHOOSE_WAIT);
-  const opened = await chrome.runtime.sendMessage({to: "bg", type: "capture-window", run, kind}).catch(err => ({error: err.message}));
+  const opened = await chrome.runtime.sendMessage({to: "bg", type: "capture-window", run, kind, area}).catch(err => ({error: err.message}));
   if (opened?.error) { windowWaits.delete(run); throw new Error(opened.error); }
   const result = await chosen;
   return result.recording ? {recording: true, run} : result;
@@ -238,7 +244,7 @@ async function captureForWebsite(ev) {
   let result;
   if (ev.action !== "stop") websiteRuns.add(ev.run);
   try {
-    const done = await captureFile(ev.kind, ev.action, ev.run, true);
+    const done = await captureFile(ev.kind, ev.action, ev.run, true, ev.area);
     result = done.error ? {error: done.error} : done.recording ? {recording: true} : {attachment: done.attachment};
   } catch (err) { result = {error: err.message}; }
   if (!result.recording) websiteRuns.delete(ev.run);
@@ -654,7 +660,7 @@ async function command(msg) {
     case "attach-part": return filePart(msg);
     case "detach": return api("/api/attachments/" + encodeURIComponent(msg.id), "DELETE");
     case "capture":
-      try { return await captureFile(msg.kind, msg.action, msg.run); }
+      try { return await captureFile(msg.kind, msg.action, msg.run, false, msg.area); }
       catch (err) { return {error: err.message}; }
     case "capture-result": windowResult(String(msg.run || ""), msg.result || {}); break;
     case "insert": return api("/api/insert", "POST", {text: msg.text, ...(msg.case_id != null && {case_id: msg.case_id})});

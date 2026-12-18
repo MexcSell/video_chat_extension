@@ -1918,6 +1918,7 @@ async def capture(request):
     """Capture-Image, Capture-Audio and Capture-Video on the website: the browser extension signed in to this
     account captures its own computer, after Chrome asks there which screen to share, and puts the file in the
     question box. {kind, action: "start"} answers {run}; audio and video record until {kind, action: "stop", run}.
+    area: "window" (the standard: Chrome offers only program windows to share) or "screen" (an entire screen).
     Never for an account viewed with View as: only the account's own session captures its own computer."""
     app, uid = request.app[APP], request[USER]["id"]
     if "as" in request.query:
@@ -1929,6 +1930,7 @@ async def capture(request):
     run = data.get("run") if action == "stop" else secrets.token_hex(8)
     if not isinstance(run, str) or not 0 < len(run) <= 64:
         fail(400, "Expected the run to stop")
+    area = "screen" if data.get("area") == "screen" else "window"   # One program unless the entire screen is asked for.
     capturers = [ws for ws, owner in app.capturers.items() if owner == uid and not ws.closed]
     if not capturers:
         if any(owner == uid and client == "extension" for owner, _, client in app.sockets.values()):
@@ -1936,7 +1938,7 @@ async def capture(request):
         fail(409, "The browser extension is not connected to this account. Sign in from its popup, "
                   "on the computer to capture.")
     try:  # The extension connected last is the one in use.
-        await capturers[-1].send_json({"type": "capture", "run": run, "kind": kind, "action": action})
+        await capturers[-1].send_json({"type": "capture", "run": run, "kind": kind, "action": action, "area": area})
     except (ConnectionError, RuntimeError):
         fail(409, "The browser extension just disconnected. Try again.")
     return web.json_response({"ok": True, "run": run})

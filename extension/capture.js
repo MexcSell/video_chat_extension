@@ -1,10 +1,14 @@
-/* Capture-Image, Capture-Audio and Capture-Video: this window asks Chrome which screen, window or tab to share (and its
- * sound), then takes a picture or records until Stop (here, or in the question box), and puts the file in the question
- * box through the extension. A recording shows here while it runs, so this computer always shows that it is recorded.
- * Chrome lets only the page that asked use what was shared, so the capture happens in this page, not in the background. */
+/* Capture-Image, Capture-Audio and Capture-Video: this window asks Chrome what to share, then takes a picture or
+ * records until Stop (here, or in the question box), and puts the file in the question box through the extension. A
+ * recording shows here while it runs, so this computer always shows that it is recorded. Chrome lets only the page
+ * that asked use what was shared, so the capture happens in this page, not in the background. */
 (() => {
   const params = new URLSearchParams(location.search);
   const run = params.get("run") || "", kind = params.get("kind");
+  // A picture or a video: one program's window or one browser tab (the standard; Chrome lists no screens), or an entire
+  // screen (Settings > Capture). Chrome shares a tab with its sound, a program's window without. Capture-Audio is the
+  // sound: a screen or a tab, which Chrome shares with their sound.
+  const area = params.get("area") === "screen" ? "screen" : "window";
   const LONGEST = 125000;   // Milliseconds. A recording stops by itself past this (the question box stops it at 2 minutes).
   const what = document.getElementById("what"), stopButton = document.getElementById("stop");
   const toOffscreen = cmd => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd });
@@ -27,7 +31,10 @@
     return found;
   }
   function choose() {
-    const sources = kind === "image" ? ["screen", "window", "tab"] : ["screen", "window", "tab", "audio"];
+    const sources = kind === "audio" ? ["screen", "window", "tab", "audio"]
+      : [...(area === "window" ? ["window", "tab"] : ["screen"]), ...(kind === "video" ? ["audio"] : [])];
+    show(kind === "audio" ? "Choose what to share, with its sound…" : area === "window"
+      ? "Choose the program to capture…" : "Choose the screen to capture…");
     return new Promise((resolve, reject) => chrome.desktopCapture.chooseDesktopMedia(sources, async (streamId, options) => {
       if (!streamId) return reject(new Error("Nothing was shared, so nothing was captured."));
       const source = { chromeMediaSource: "desktop", chromeMediaSourceId: streamId };
@@ -48,7 +55,7 @@
   const dataUrl = blob => new Promise(resolve => { const r = new FileReader(); r.onload = () => resolve(r.result); r.readAsDataURL(blob); });
 
   async function picture(stream) {
-    show("Capturing…");
+    show(area === "window" ? "Capturing the program…" : "Capturing the screen…");
     const video = document.createElement("video");
     video.muted = true;
     video.srcObject = stream;
@@ -72,7 +79,7 @@
       ? `${type};codecs=${codecs}` : type, audioBitsPerSecond: 64000, videoBitsPerSecond: 1500000 });
     const chunks = [], since = Date.now();
     recorder.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
-    const label = kind === "audio" ? "Recording the sound" : "Recording the screen";
+    const label = kind === "audio" ? "Recording the sound" : area === "window" ? "Recording the program" : "Recording the screen";
     const timer = setInterval(() => {
       const s = Math.floor((Date.now() - since) / 1000);
       show(`${label} · ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`);

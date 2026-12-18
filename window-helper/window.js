@@ -21,7 +21,7 @@ new QWebChannel(qt.webChannelTransport, channel => {
       opacity: settings.opacity ?? 0.85, split: settings.windowSplit, rail: settings.windowRail, theme: settings.theme,
       method: settings.method ?? 2, textSize: settings.textSize,
       spacing: settings.spacing, hideConversation: settings.hideConversation,
-      autoFit: settings.autoFit, questionSize: settings.questionSize,
+      autoFit: settings.autoFit, questionSize: settings.questionSize, captureArea: settings.captureArea,
       onChange: ({ split, rail, ...changed }) => {
         if (split != null) changed.windowSplit = split;
         if (rail != null) changed.windowRail = rail;
@@ -34,7 +34,7 @@ new QWebChannel(qt.webChannelTransport, channel => {
       // 1 MB a message) and captures this computer.
       onAttach: file => VCPanel.sendInParts(file, part => offscreen({ type: "attach-part", ...part })),
       onDetach: id => offscreen({ type: "detach", id }),
-      onCapture: (kind, action, run) => offscreen({ type: "capture", kind, action, run }),
+      onCapture: (kind, action, run, area) => offscreen({ type: "capture", kind, action, run, area }),
       onInsert: (text, case_id) => offscreen({ type: "insert", case_id, text }),
       onNew: () => offscreen({ type: "new" }),
       onCases: () => offscreen({ type: "cases" }),
@@ -80,6 +80,7 @@ new QWebChannel(qt.webChannelTransport, channel => {
         if ("hideConversation" in settings) panel.setHistoryHidden(!!settings.hideConversation);
         if ("autoFit" in settings) panel.setAutoFit(settings.autoFit);
         if ("questionSize" in settings) panel.setQuestionSize(settings.questionSize);
+        if ("captureArea" in settings) panel.setCaptureArea(settings.captureArea);
         break;
       case "focus":
         if (panel) desktop.focus();

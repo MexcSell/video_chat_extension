@@ -18,7 +18,8 @@
  * opens it for the whole account (every window shows it and the next Start support continues it; it may answer
  * {state} to show it here only), onSentences(n), onDraft(text) hears the box as it is typed, onAttach(file, name) puts
  * a picture, recording or video in the box ({id, kind, name}), onDetach(id) takes one out again, onCapture(kind, action,
- * run) captures the terminal's screen ("image") or records its sound ("audio") or screen ("video"): action "start",
+ * run, area) captures the terminal's screen ("image") or records its sound ("audio") or screen ("video"), of one
+ * program's window or an entire screen (area "window" or "screen", Settings > Capture; captureArea sets it): action "start",
  * then "stop" for a recording; it answers {attachment}, {recording: true, run}, {error}, or {pending: run} when the
  * answer comes later as a capture_done event. onAsk gets the ids of the files as a third argument. A button whose callback is
  * missing is not shown. onChange(patch) hears the settings changed in the panel. In "window" mode the panel listens for
@@ -355,6 +356,8 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
             `<option value="${i + 1}">${i + 1} sentence${i ? "s" : ""}</option>`).join("")}</select></label>` : ""}
         ${o.layoutChoice === false ? "" : `<label title="How the questions and answers are laid out.">Layout <select class="layout" aria-label="Layout">
           <option value="2">Question and answer</option><option value="1">List, side by side</option></select></label>`}
+        ${o.onCapture ? `<label class="carea" title="What Capture-Image and Capture-Video take. One program: Chrome offers only program windows and tabs to share (the Windows app takes the program last used). Entire screen: everything on a screen.">Capture
+          <select aria-label="Capture"><option value="window">One program</option><option value="screen">Entire screen</option></select></label>` : ""}
         <label class="autofit" title="On: the question has the room while the other person speaks and until its answer comes; then the question is one line and the answer has the rest. Dragging the line keeps it there until the next change. Off: the line stays where it is put."><input type="checkbox"> Fit question and answer automatically</label>
         ${mode === "window" && !o.transparentWindow ? "<small>Chrome draws this window on a solid background.</small>" : ""}
       </div>
@@ -627,22 +630,28 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       if (result.error) status(result.error, true);
       else if (result.attachment) { addAttachment(result.attachment); status(""); }
     }
+    // Settings > Capture: one program's window (the standard) or an entire screen, for Capture-Image and Capture-Video.
+    const areaBox = $(".settings .carea select");
+    let captureArea = "window";
+    function setCaptureArea(value) { captureArea = value === "screen" ? "screen" : "window"; if (areaBox) areaBox.value = captureArea; }
+    setCaptureArea(o.captureArea);
+    areaBox?.addEventListener("change", () => { setCaptureArea(areaBox.value); emit({ captureArea }); });
     async function capture(kind) {
       if (recording) {
         if (recording.kind !== kind || recording.stopping) return;
         const rec = recording;
         rec.stopping = true;
         status("Saving the recording…");
-        try { finishRecording(await settle(await o.onCapture(kind, "stop", rec.run))); }
+        try { finishRecording(await settle(await o.onCapture(kind, "stop", rec.run, captureArea))); }
         catch (err) { finishRecording({ error: err.message }); }
         return;
       }
       if (files.length >= MAX_FILES) { status(`A question carries at most ${MAX_FILES} files.`, true); return; }
       const button = capButton(kind);
       button.disabled = true;
-      status(kind === "image" ? "Capturing the screen…" : "Starting the recording…");
+      status(kind !== "image" ? "Starting the recording…" : captureArea === "window" ? "Capturing the program…" : "Capturing the screen…");
       try {
-        const result = await settle(await o.onCapture(kind, "start"));
+        const result = await settle(await o.onCapture(kind, "start", undefined, captureArea));
         if (result.error) throw new Error(result.error);
         if (result.recording) {
           recording = { kind, run: result.run, since: Date.now() };
@@ -1238,7 +1247,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
 
     return {
       handle, setOpacity, setTheme, setMethod, setTextSize, setSpacing, setSplit, setRail, setHistoryHidden, setAutoFit,
-      setQuestionSize,
+      setQuestionSize, setCaptureArea,
       setConnection(ok) { connected = !!ok; showState(); },
       generate: runGenerate, typeNow, status, el,
       stopTyping() { if (typing) o.onType(null); },

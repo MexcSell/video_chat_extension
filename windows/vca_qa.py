@@ -451,7 +451,10 @@ class App:
         themed(tk.Checkbutton(self.more, text="Fit question and answer automatically", variable=self.auto_fit_var,
                               command=self.set_auto_fit, font=self.fonts["ui"], bd=0, highlightthickness=0),
                bg="rail", fg="ink", selectcolor="entry", activebackground="rail", activeforeground="ink").grid(
-            row=3, column=0, columnspan=4, sticky="w", pady=2)
+            row=3, column=0, columnspan=2, sticky="w", pady=2)
+        # Capture-Image and Capture-Video: the program last used (the standard), or every screen.
+        self.capture_var = tk.StringVar(value=core.CAPTURE_AREAS[self.settings["capture_area"]])
+        labeled("Capture", menu(self.capture_var, list(core.CAPTURE_AREAS.values()), self.set_capture_area), 3, 2)
         self.account_label = themed(tk.Label(self.more, text="", font=self.fonts["ui"]), bg="rail", fg="muted")
         self.account_label.grid(row=4, column=0, columnspan=2, sticky="w")
         button(self.more, "Sign out", self.sign_out).grid(row=4, column=2, sticky="w")
@@ -766,6 +769,20 @@ class App:
         self.settings["topmost"] = bool(self.top_var.get())
         self.root.attributes("-topmost", self.settings["topmost"])
         self.save()
+
+    def set_capture_area(self, label):
+        self.settings["capture_area"] = next(k for k, v in core.CAPTURE_AREAS.items() if v == label)
+        self.save()
+
+    def capture_target(self):
+        """What Capture-Image and Capture-Video take: (grab, what, problem). One program: the window last used in another
+        program (the one Typing types into), never this window; or every screen."""
+        if self.settings["capture_area"] == "screen":
+            return core.grab_screen, "the screen", ""
+        window = self.last_window
+        problem = core.window_problem(window)
+        title = core.window_title(window) if not problem else ""
+        return (lambda: core.grab_window(window)), (f"“{title}”" if title else "the program last used"), problem
 
     def set_speaker(self, value):
         self.settings["speaker"] = "" if value == "Default speakers" else value
@@ -1445,15 +1462,20 @@ class App:
         problem = self.capture_problem(kind)
         if problem:
             return self.message(problem, True)
+        grab, what = core.grab_screen, "the screen"
+        if kind == "video":
+            grab, what, problem = self.capture_target()
+            if problem:
+                return self.message(problem, True)
         holder = {}
         try:
-            holder["rec"] = core.Recording(kind, self.settings["speaker"],
+            holder["rec"] = core.Recording(kind, self.settings["speaker"], grab=grab,
                                            on_end=lambda error: self.post(self.recording_ended, holder["rec"], error))
         except Exception as err:
             return self.message(f"Cannot start the recording: {err}", True)
         self.recording = {"kind": kind, "rec": holder["rec"], "timer": None}
         self.tick_recording()
-        self.message(f"Recording {'the sound' if kind == 'audio' else 'the screen and the sound'}… "
+        self.message(f"Recording {'the sound' if kind == 'audio' else what + ' and the sound'}… "
                      "Press Stop to put it in the question (2 minutes at most).")
 
     @staticmethod
@@ -1467,12 +1489,16 @@ class App:
         return f"Capture-{kind.capitalize()} needs {' and '.join(missing)}. Run install-qa.bat again." if missing else ""
 
     def capture_image(self):
-        """A picture of every screen. This window steps out of the picture for a moment, then comes back."""
+        """A picture of the program last used, or of every screen (Settings > Capture). This window steps out of the
+        picture for a moment, then comes back."""
         if Image is None:
             return self.message("Capture-Image needs Pillow. Run install-qa.bat again.", True)
+        take, what, problem = self.capture_target()
+        if problem:
+            return self.message(problem, True)
         button = self.capture_buttons["image"]
         button.configure(state="disabled")
-        self.message("Capturing the screen…")
+        self.message(f"Capturing {what}…")
         shown = self.root.winfo_viewable()
         if shown:
             self.root.attributes("-alpha", 0.0)
@@ -1482,7 +1508,7 @@ class App:
             self.root.attributes("-alpha", self.settings["opacity"])
 
         def grab():
-            image = core.grab_screen()
+            image = take()
             return image, core.jpeg(image)
 
         def done(result):
@@ -1493,7 +1519,7 @@ class App:
 
         def fail(err):
             back()
-            self.message(f"Cannot capture the screen: {err}", True)
+            self.message(f"Cannot capture {what}: {err}", True)
         self.root.after(250 if shown else 0, lambda: self.work(grab, done, fail))  # Windows redraws without it first.
 
     def tick_recording(self):

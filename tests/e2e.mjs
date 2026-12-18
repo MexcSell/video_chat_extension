@@ -326,8 +326,27 @@ async function main() {
   await panel.click(".cases .new");
   await panel.waitForFunction(() => document.querySelector("div").shadowRoot.querySelector(".msg").textContent === "A new conversation.");
   step("  inserted, then a new conversation");
-  step("Capture-Image puts a picture of this computer's screen in the question; Ask sends it with the question");
+  step("Settings > Capture: one program is the standard, so Chrome is asked for a program's window only");
   const chipNames = () => panel.locator(".chip:not(.up) .nm").allTextContents();
+  assert.equal(await panel.locator(".settings .carea select").inputValue(), "window");
+  const programWindow = context.waitForEvent("page", { predicate: (page) => page.url().includes("/capture.html"), timeout: 30000 });
+  await panel.click('.fb .cap[data-kind="image"]');
+  const chooser = await programWindow;
+  assert.equal(new URL(chooser.url()).searchParams.get("area"), "window");
+  // Under Xvfb there is no program window to pick, and the test does not pick one: closing the window ends it.
+  await chooser.close().catch(() => {});
+  await panel.waitForFunction(() => /capture window was closed|Nothing was shared/.test(
+    document.querySelector("div").shadowRoot.querySelector(".msg").textContent), null, { timeout: 30000 })
+    .catch(async (err) => { throw new Error(err.message + ": " + await panel.locator(".msg").textContent()); });
+  assert.equal(await panel.locator(".chip").count(), 0);
+  assert.ok(!(await panel.locator('.fb .cap[data-kind="image"]').isDisabled()), "Capture-Image can be pressed again");
+  await panel.click('[data-a="settings"]');
+  await panel.locator(".settings .carea select").selectOption("screen");
+  await until(async () => (await popup.evaluate(() => chrome.storage.local.get("captureArea"))).captureArea === "screen",
+    "Entire screen to be kept");
+  await panel.click('[data-a="settings"]');
+  step("  the capture window asked for a program; Entire screen chosen for the steps below");
+  step("Capture-Image puts a picture of this computer's screen in the question; Ask sends it with the question");
   await panel.click('.fb .cap[data-kind="image"]');
   await until(async () => (await chipNames()).some((name) => /^screen-[\d-]+\.jpg$/.test(name)), "the screen's picture in the question", 30000)
     .catch(async (err) => { throw new Error(err.message + ": " + await panel.locator(".msg").textContent()); });
@@ -408,7 +427,9 @@ async function main() {
   const before = (await casesNow()).cases.length;
   await triggerOnCall();
   await startSupport(popup, "luca-pw");
-  await popup.waitForFunction(() => /^Listening to this tab/.test(document.querySelector("#msg").textContent), null, { timeout: 60000 });
+  await popup.waitForFunction(() => /^Listening to this tab/.test(document.querySelector("#msg").textContent), null, { timeout: 60000 })
+    .catch(async (err) => { throw new Error(err.message + ": popup says " + JSON.stringify(await popup.textContent("#msg")) + " · " +
+      JSON.stringify(await popup.textContent("#startMsg")) + " · " + JSON.stringify(await status()) + " · " + JSON.stringify(await casesNow())); });
   const during = await casesNow();
   assert.deepEqual([during.recording, during.cases.length], [earlier, before], "support went on in the picked case, with no new one");
   assert.equal(Number(await picker.inputValue()), earlier, "the panel shows the case support runs in");

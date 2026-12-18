@@ -1910,11 +1910,13 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
         await self.call("POST", "/api/capture", key, {"kind": "screen"}, status=400)
         await self.call("POST", "/api/capture", key, {"kind": "audio", "action": "stop"}, status=400)   # Which run?
         run = (await self.call("POST", "/api/capture", key, {"kind": "video"}))["run"]
-        self.assertEqual(await ext.receive_json(timeout=1), {"type": "capture", "run": run, "kind": "video", "action": "start"})
+        self.assertEqual(await ext.receive_json(timeout=1),   # One program, unless the entire screen is asked for.
+                         {"type": "capture", "run": run, "kind": "video", "action": "start", "area": "window"})
         await self.call("POST", "/api/capture/done", key, {"run": run, "result": {"recording": True}})
         self.assertEqual(await window.receive_json(timeout=1), {"type": "capture_done", "run": run, "result": {"recording": True}})
         await self.call("POST", "/api/capture", key, {"kind": "video", "action": "stop", "run": run})
-        self.assertEqual(await ext.receive_json(timeout=1), {"type": "capture", "run": run, "kind": "video", "action": "stop"})
+        self.assertEqual(await ext.receive_json(timeout=1),
+                         {"type": "capture", "run": run, "kind": "video", "action": "stop", "area": "window"})
         clip = await self.attach(key, "screen.webm", self.sample_video(4), "video/webm")
         await self.call("POST", "/api/capture/done", key, {"run": run, "result": {"attachment": {
             "id": clip["id"], "kind": "image", "name": "renamed", "thumb": "data:image/jpeg;base64,AAAA"}}})
@@ -1922,6 +1924,11 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
             "id": clip["id"], "kind": "video", "name": "screen.webm", "size": clip["size"], "thumb": "data:image/jpeg;base64,AAAA"}}})
         await self.call("POST", "/api/capture/done", key, {"run": run, "result": {"error": "Chrome was not allowed to capture"}})
         self.assertEqual((await window.receive_json(timeout=1))["result"], {"error": "Chrome was not allowed to capture"})
+        screen = (await self.call("POST", "/api/capture", key, {"kind": "image", "area": "screen"}))["run"]
+        self.assertEqual(await ext.receive_json(timeout=1),
+                         {"type": "capture", "run": screen, "kind": "image", "action": "start", "area": "screen"})
+        await self.call("POST", "/api/capture", key, {"kind": "image", "area": "everything"})
+        self.assertEqual((await ext.receive_json(timeout=1))["area"], "window", "anything else: one program")
         theirs_file = await self.attach(self.admin, "a.png", b"\x89PNGa", "image/png")
         await self.call("POST", "/api/capture/done", key, {"run": run, "result": {"attachment": {"id": theirs_file["id"]}}}, status=400)
         # An administrator viewing this account (View as) never captures its computer.

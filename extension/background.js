@@ -122,6 +122,17 @@ function setSignedIn(value) {
 chrome.runtime.onStartup.addListener(() => { setSignedIn(false); ensureOffscreen().catch(() => {}); });
 chrome.runtime.onInstalled.addListener(() => { setSignedIn(false); ensureOffscreen().catch(() => {}); });
 
+// A capture window closed, also while Chrome's choice was open (its page may not say so as it closes): the question
+// box hears it at once. A result the window gave already is kept; the offscreen document ignores a second one.
+chrome.windows.onRemoved.addListener(async (id) => {
+  const open = await session.get("captureWindows");
+  if (!open?.[id]) return;
+  const run = open[id];
+  delete open[id];
+  await session.set("captureWindows", open);
+  await toOffscreen({ type: "capture-result", run, result: { error: "The capture window was closed." } }).catch(() => {});
+});
+
 chrome.tabs.onRemoved.addListener(async (id) => {
   const frames = await session.get("typingFrames");
   if (frames?.[id] != null) { delete frames[id]; await session.set("typingFrames", frames); }
@@ -182,8 +193,11 @@ async function backgroundCommand(msg, sender = {}) {
     case "popout": await openPopout(); return { ok: true };
     case "capture-window": {   // Capture-…: a small window asks Chrome which screen to share, and captures it.
       if (sender.url !== chrome.runtime.getURL("offscreen.html")) return { error: "Not allowed" };
-      const query = new URLSearchParams({ run: String(msg.run || ""), kind: String(msg.kind || "") });
-      await chrome.windows.create({ url: chrome.runtime.getURL("capture.html?" + query), type: "popup", width: 440, height: 200, focused: true });
+      const query = new URLSearchParams({ run: String(msg.run || ""), kind: String(msg.kind || ""), area: msg.area === "screen" ? "screen" : "window" });
+      const win = await chrome.windows.create({ url: chrome.runtime.getURL("capture.html?" + query), type: "popup", width: 440, height: 200, focused: true });
+      const open = await session.get("captureWindows") || {};   // window -> run, until the window closes
+      open[win.id] = String(msg.run || "");
+      await session.set("captureWindows", open);
       return { ok: true };
     }
     case "typing-target":

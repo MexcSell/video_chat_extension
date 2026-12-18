@@ -17,11 +17,12 @@ const panel = VCPanel.create({
   spacing: localStorage.spacing, hideConversation: localStorage.getItem("vca.hideConversation") === "1",
   // The conversation's width (dragging the divider) is this window's own.
   rail: +localStorage.rail || null,
-  autoFit: localStorage.autoFit !== "0", questionSize: +localStorage.questionSize || null,
+  autoFit: localStorage.autoFit !== "0", captureArea: localStorage.getItem("vca.captureArea"), questionSize: +localStorage.questionSize || null,
   onChange: p => {
     if (p.split) localStorage.split = p.split;
     if (p.rail) localStorage.rail = p.rail;
     if (p.autoFit != null) localStorage.autoFit = p.autoFit ? "1" : "0";
+    if (p.captureArea) localStorage.setItem("vca.captureArea", p.captureArea);
     if (p.questionSize) localStorage.questionSize = p.questionSize;
     if (p.theme) localStorage.theme = p.theme;
     if (p.textSize) localStorage.textSize = JSON.stringify(p.textSize);
@@ -48,8 +49,8 @@ const panel = VCPanel.create({
   onDetach: id => fetch("/api/attachments/" + id, {method: "DELETE"}).catch(() => {}),
   // Capture-Image/Audio/Video: the browser extension signed in to this account captures its computer, after Chrome
   // asks there which screen to share. The file comes back as a capture_done event.
-  onCapture: async (kind, action, run) => {
-    const r = await request("/api/capture", "POST", {kind, action, ...(run && {run})});
+  onCapture: async (kind, action, run, area) => {
+    const r = await request("/api/capture", "POST", {kind, action, area, ...(run && {run})});
     return r.error ? r : {pending: r.run};
   },
   onInsert: (text, case_id) => request("/api/insert", "POST", {text, case_id}),
@@ -62,7 +63,10 @@ const panel = VCPanel.create({
   beginMove: async () => { let x = 0, y = 0; return (dx, dy) => { window.moveBy(dx-x,dy-y); x=dx; y=dy; }; },
 });
 // Hide or Show conversation pressed on the website's page while this window is open.
-window.addEventListener("storage", e => { if (e.key === "vca.hideConversation") panel.setHistoryHidden(e.newValue === "1"); });
+window.addEventListener("storage", e => {
+  if (e.key === "vca.hideConversation") panel.setHistoryHidden(e.newValue === "1");
+  if (e.key === "vca.captureArea") panel.setCaptureArea(e.newValue);   // Settings > Capture, in the other window.
+});
 function connect() {
   const ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws/events");
   ws.onmessage = e => panel.handle(JSON.parse(e.data));

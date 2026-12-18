@@ -226,8 +226,10 @@ try {
       onAsk: (text, caseId, ids) => (calls.push(["ask", text, ids]), {ok: true}),
       onAttach: file => new Promise(resolve => setTimeout(() => resolve({id: "f" + ++n, kind: kind(file.type)}), 150)),
       onDetach: id => calls.push(["detach", id]),
-      onCapture: async (k, action, run) => {
+      onChange: p => { if (p.captureArea) calls.push(["captureArea", p.captureArea]); },
+      onCapture: async (k, action, run, area) => {
         calls.push(["capture", k, action, run || null]);
+        (window.areas ||= []).push(area);
         if (k === "image") return {attachment: {id: "c1", kind: "image", name: "screen-1.jpg",
           thumb: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAAA//EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AN//Z"}};
         if (k === "audio") return action === "start" ? {recording: true, run: "a1"} : {attachment: {id: "c2", kind: "audio", name: "sound-1.webm"}};
@@ -294,6 +296,19 @@ try {
   assert.deepEqual((await calls()).find(c => c[0] === "ask"), ["ask", "What is this?", ["f1", "c1", "c2", "c3"]]);
   assert.equal(await windowPage.locator(".chip").count(), 0, "asked: the files went with the question");
   assert.equal(await windowPage.locator(".askf textarea").inputValue(), "");
+  // Settings > Capture: one program unless the entire screen is chosen; the choice goes with each capture and is kept.
+  assert.ok((await windowPage.evaluate(() => window.areas)).every(a => a === "window"), "the standard is one program");
+  const areaBox = windowPage.locator(".settings .carea select");
+  assert.equal(await areaBox.inputValue(), "window");
+  await windowPage.locator('[data-a="settings"]').click();
+  await areaBox.selectOption("screen");
+  assert.deepEqual((await calls()).at(-1), ["captureArea", "screen"]);
+  await cap("image").click();
+  await windowPage.waitForFunction(() => window.areas.at(-1) === "screen" && window.win.el.querySelectorAll(".chip").length === 1);
+  await windowPage.locator(".chip .x").click();
+  await windowPage.evaluate(() => window.win.setCaptureArea("window"));
+  assert.equal(await areaBox.inputValue(), "window", "set from another window");
+
   await windowPage.locator(".askf input[type=file]").setInputFiles(Array.from({length: 11}, (_, i) => file(`p${i}.png`, "image/png")));
   assert.equal(await windowPage.locator(".chip").count(), 10);
   assert.equal(await message(), "A question carries at most 10 files.");

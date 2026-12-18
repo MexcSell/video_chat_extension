@@ -122,11 +122,16 @@ The window
   Add file picks pictures (PNG, JPEG, GIF, WebP), recordings or videos on
   this computer, several at once. Ctrl+V in the box pastes a copied
   picture or copied files.
-  Capture-Image puts a picture of every screen of this computer in the
-  question. The window steps out of the picture for a moment.
+  Capture-Image puts a picture of one program in the question: the
+  program you clicked in last (the one Typing types into), never this
+  window. It is taken as the program draws itself, also where other
+  windows cover it. A minimized program is not taken; show it first.
+  Under Settings > Capture, choose Entire screen to take every screen
+  instead; the window then steps out of the picture for a moment.
   Capture-Audio records what this computer's speakers play, the meeting
-  included, never the microphone. Capture-Video records every screen and
-  that sound. Press it to start; it shows Stop and the time while it
+  included, never the microphone. Capture-Video records the same program
+  (or every screen, with Entire screen) and that sound. If the program is
+  closed while it records, the video ends and keeps what was recorded. Press it to start; it shows Stop and the time while it
   records. Press Stop to put the recording in the question. A recording
   stops by itself after 2 minutes. It runs beside Start support and does
   not change what support sends.

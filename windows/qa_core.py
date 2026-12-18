@@ -36,8 +36,10 @@ DEFAULTS = {
     "question_size": 40,       # Without auto_fit, or once the line is dragged: the question's share, in %.
     "speaker": "",             # The speakers whose sound is the call. Empty: the default speakers.
     "typing_hotkey": "ctrl+f8", "generate_hotkey": "ctrl+f9",
+    "capture_area": "window",  # Capture-Image and Capture-Video: "window", the program last used, or "screen".
     "geometry": "",
 }
+CAPTURE_AREAS = {"window": "One program", "screen": "Entire screen"}
 SPACING = (0, 40)  # Spacing between the question, its answer and the conversation's entries, in pixels.
 QUESTION_SIZE = (10, 90)  # The question's share of the room above and below the line, in %.
 MIN_OPACITY = 0.2  # The window never goes fully transparent: it could not be found to make it solid again.
@@ -55,6 +57,8 @@ def load_settings(path=None):
     settings["opacity"] = min(1.0, max(MIN_OPACITY, float(settings["opacity"])))
     settings["spacing"] = min(SPACING[1], max(SPACING[0], settings["spacing"]))
     settings["question_size"] = min(QUESTION_SIZE[1], max(QUESTION_SIZE[0], settings["question_size"]))
+    if settings["capture_area"] not in CAPTURE_AREAS:
+        settings["capture_area"] = DEFAULTS["capture_area"]
     if not settings["server"]:  # The console's Windows download names the service device it came from.
         try:
             settings["server"] = json.loads((HERE / "config.json").read_text("utf-8")).get("serverUrl", "")
@@ -621,6 +625,102 @@ def grab_screen():
     return ImageGrab.grab(all_screens=True)
 
 
+class WindowGone(RuntimeError):
+    """The program being captured was closed."""
+
+
+class WindowHidden(RuntimeError):
+    """The program being captured is minimized: a video keeps its last picture until it shows again."""
+
+
+def _win32():
+    """user32, gdi32 and dwmapi with the prototypes the window capture needs (handles are pointers on 64-bit)."""
+    import ctypes
+    from ctypes import wintypes
+    user32, gdi32, dwm = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32"), ctypes.WinDLL("dwmapi")
+    H = ctypes.c_void_p
+    for fn, args, res in ((user32.IsWindow, [H], wintypes.BOOL), (user32.IsIconic, [H], wintypes.BOOL),
+                          (user32.GetWindowRect, [H, ctypes.POINTER(wintypes.RECT)], wintypes.BOOL),
+                          (user32.GetWindowTextLengthW, [H], ctypes.c_int),
+                          (user32.GetWindowTextW, [H, wintypes.LPWSTR, ctypes.c_int], ctypes.c_int),
+                          (user32.GetDC, [H], H), (user32.ReleaseDC, [H, H], ctypes.c_int),
+                          (user32.PrintWindow, [H, H, wintypes.UINT], wintypes.BOOL),
+                          (gdi32.CreateCompatibleDC, [H], H), (gdi32.CreateCompatibleBitmap, [H, ctypes.c_int, ctypes.c_int], H),
+                          (gdi32.SelectObject, [H, H], H), (gdi32.DeleteObject, [H], wintypes.BOOL),
+                          (gdi32.DeleteDC, [H], wintypes.BOOL),
+                          (gdi32.GetDIBits, [H, H, wintypes.UINT, wintypes.UINT, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT],
+                           ctypes.c_int),
+                          (dwm.DwmGetWindowAttribute, [H, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD], ctypes.c_long)):
+        fn.argtypes, fn.restype = args, res
+    return ctypes, wintypes, user32, gdi32, dwm
+
+
+def window_title(window):
+    """The title of a program's window, as its title bar shows it ("" if it has none)."""
+    try:
+        ctypes, _, user32, _, _ = _win32()
+        n = user32.GetWindowTextLengthW(window)
+        text = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(window, text, n + 1)
+        return text.value
+    except (OSError, AttributeError):
+        return ""
+
+
+def window_problem(window):
+    """Why a program's window cannot be captured now, or ""."""
+    try:
+        _, _, user32, _, _ = _win32()
+    except (OSError, AttributeError):
+        return "Capturing one program works on Windows only. Choose Entire screen under Settings > Capture."
+    if not window:
+        return "Click in the program to capture first, then press the button again."
+    if not user32.IsWindow(window):
+        return "The program last used was closed. Click in the program to capture, then press the button again."
+    if user32.IsIconic(window):
+        return "The program last used is minimized. Show it, then press the button again."
+    return ""
+
+
+def grab_window(window):
+    """A picture of one program's window, as it draws itself, also where other windows cover it (PrintWindow).
+    A program that draws nothing that way is taken from the screen where its window is."""
+    from PIL import Image, ImageGrab
+    ctypes, wintypes, user32, gdi32, dwm = _win32()
+    if not user32.IsWindow(window):
+        raise WindowGone("The program being captured was closed.")
+    if user32.IsIconic(window):
+        raise WindowHidden("The program being captured is minimized.")
+    rect, frame = wintypes.RECT(), wintypes.RECT()
+    user32.GetWindowRect(window, ctypes.byref(rect))
+    # Without the invisible border Windows 10 and 11 put around a window: where it is drawn.
+    if dwm.DwmGetWindowAttribute(window, 9, ctypes.byref(frame), ctypes.sizeof(frame)) != 0:  # DWMWA_EXTENDED_FRAME_BOUNDS
+        frame = rect
+    width, height = rect.right - rect.left, rect.bottom - rect.top
+    if width <= 0 or height <= 0:
+        raise RuntimeError("The program being captured has no window to show.")
+    image = None
+    screen = user32.GetDC(None)
+    dc = gdi32.CreateCompatibleDC(screen)
+    bitmap = gdi32.CreateCompatibleBitmap(screen, width, height)
+    try:
+        old = gdi32.SelectObject(dc, bitmap)
+        drawn = user32.PrintWindow(window, dc, 2)  # PW_RENDERFULLCONTENT: also what the GPU draws (browsers, video).
+        gdi32.SelectObject(dc, old)
+        if drawn:
+            header = (ctypes.c_uint32 * 11)(40, width, (-height) & 0xFFFFFFFF, 1 | (32 << 16), 0, 0, 0, 0, 0, 0, 0)  # BITMAPINFO
+            pixels = ctypes.create_string_buffer(width * height * 4)
+            if gdi32.GetDIBits(screen, bitmap, 0, height, pixels, header, 0) == height:  # DIB_RGB_COLORS, top-down
+                image = Image.frombuffer("RGB", (width, height), pixels.raw, "raw", "BGRX", 0, 1)
+    finally:
+        gdi32.DeleteObject(bitmap)
+        gdi32.DeleteDC(dc)
+        user32.ReleaseDC(None, screen)
+    if image is None or not image.getbbox():  # Nothing drawn (all black): what the screen shows there.
+        return ImageGrab.grab(bbox=(frame.left, frame.top, frame.right, frame.bottom), all_screens=True)
+    return image.crop((frame.left - rect.left, frame.top - rect.top, frame.right - rect.left, frame.bottom - rect.top))
+
+
 def fit_width(image, width):
     if image.width <= width:
         return image
@@ -651,7 +751,7 @@ def wav(pcm, rate=RATE):
 
 class Recording:
     """Capture-Audio and Capture-Video: what the speakers play (WASAPI loopback, as Start support hears the call),
-    and for a video every screen too, from start to stop(), CAPTURE_LONGEST seconds at most. It starts at once and
+    and for a video what grab() shows too (one program's window, or every screen), from start to stop(), CAPTURE_LONGEST seconds at most. It starts at once and
     runs on threads of its own; it never touches Start support's stream, which goes on as before.
 
     finish() waits for the file: (name, bytes, mime), a WAV for the sound and an MP4 for the screen (MPEG-4 video at
@@ -772,7 +872,12 @@ class Recording:
             time.sleep(max(0.0, (last + 1) / VIDEO_FPS - self.seconds()))
             if not self.running.is_set():
                 break
-            image = fit_width(self.grab(), VIDEO_WIDTH)
+            try:
+                image = fit_width(self.grab(), VIDEO_WIDTH)
+            except WindowGone as err:  # The program was closed: what was recorded until then is kept.
+                self.failed(str(err))
+            except WindowHidden:  # Minimized for a moment: its last picture stays.
+                pass
         by_itself = self.running.is_set() or bool(self.error)
         self.sound.stop()
         time.sleep(0.1)

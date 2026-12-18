@@ -135,6 +135,52 @@ class Settings(unittest.TestCase):
             path.write_text(json.dumps({"spacing": saved}), "utf-8")
             self.assertEqual(qa_core.load_settings(path)["spacing"], loaded)
 
+    def test_capture_takes_one_program_unless_the_entire_screen_is_chosen(self):
+        path = Path(tempfile.mkdtemp()) / "qa.json"
+        self.assertEqual(qa_core.load_settings(path)["capture_area"], "window")
+        for saved, loaded in (("screen", "screen"), ("window", "window"), ("everything", "window"), (3, "window")):
+            path.write_text(json.dumps({"capture_area": saved}), "utf-8")
+            self.assertEqual(qa_core.load_settings(path)["capture_area"], loaded)
+        if sys.platform != "win32":
+            self.assertIn("Windows only", qa_core.window_problem(1234))
+
+    def test_one_program_is_taken_as_it_draws_itself(self):
+        """grab_window with Windows' calls faked: the picture PrintWindow draws, without the invisible border, in its
+        colours; a program that draws nothing is taken from the screen; closed and minimized are told apart."""
+        import ctypes
+        from ctypes import wintypes
+        from PIL import Image
+        width, height, drawn = 20, 10, {"blank": False, "window": True, "iconic": False}
+
+        def rect(ref, left, top, right, bottom):
+            r = ref._obj
+            r.left, r.top, r.right, r.bottom = left, top, right, bottom
+
+        def pixels(screen, bitmap, start, lines, buffer, header, usage):
+            data = bytes(0 if drawn["blank"] else v for y in range(height) for x in range(width) for v in (x, y, 200, 0))
+            ctypes.memmove(buffer, data, len(data))  # BGRX, top-down
+            return lines
+        user32 = SimpleNamespace(IsWindow=lambda w: drawn["window"], IsIconic=lambda w: drawn["iconic"],
+                                 GetWindowRect=lambda w, ref: rect(ref, 100, 50, 100 + width, 50 + height),
+                                 GetDC=lambda w: 1, ReleaseDC=lambda w, dc: 1, PrintWindow=lambda w, dc, flags: 1)
+        gdi32 = SimpleNamespace(CreateCompatibleDC=lambda dc: 2, CreateCompatibleBitmap=lambda dc, w, h: 3,
+                                SelectObject=lambda dc, obj: 4, DeleteObject=lambda obj: 1, DeleteDC=lambda dc: 1,
+                                GetDIBits=pixels)
+        dwm = SimpleNamespace(DwmGetWindowAttribute=lambda w, what, ref, size: rect(ref, 102, 50, 118, 58) or 0)
+        with patch.object(qa_core, "_win32", lambda: (ctypes, wintypes, user32, gdi32, dwm)):
+            image = qa_core.grab_window(77)
+            self.assertEqual(image.size, (16, 8), "without the invisible border")
+            self.assertEqual(image.getpixel((0, 0)), (200, 0, 2), "red, green, blue in their places, from x=2")
+            self.assertEqual(image.getpixel((15, 7)), (200, 7, 17))
+            drawn["blank"] = True
+            with patch("PIL.ImageGrab.grab", lambda bbox=None, all_screens=False: Image.new("RGB", (16, 8), (1, 2, 3))
+                       if bbox == (102, 50, 118, 58) and all_screens else None):
+                self.assertEqual(qa_core.grab_window(77).getpixel((3, 3)), (1, 2, 3), "nothing drawn: from the screen")
+            drawn["iconic"] = True
+            self.assertRaises(qa_core.WindowHidden, qa_core.grab_window, 77)
+            drawn["window"] = False
+            self.assertRaises(qa_core.WindowGone, qa_core.grab_window, 77)
+
     def test_question_size_and_auto_fit_are_kept(self):
         path = Path(tempfile.mkdtemp()) / "qa.json"
         fresh = qa_core.load_settings(path)
@@ -366,6 +412,26 @@ class Files(unittest.TestCase):
             frames = sum(1 for _ in container.decode(video=0))
         self.assertGreaterEqual(frames, 6)
         self.assertGreater(seconds, 1.0)
+
+    @unittest.skipUnless(importlib.util.find_spec("av"), "needs PyAV")
+    def test_a_program_closed_while_recorded_ends_the_video_and_keeps_it(self):
+        from PIL import Image
+        shots = iter(range(10 ** 6))
+
+        def grab():  # One program's window: minimized for a moment, then closed.
+            n = next(shots)
+            if n in (3, 4):
+                raise qa_core.WindowHidden("The program being captured is minimized.")
+            if n >= 8:
+                raise qa_core.WindowGone("The program being captured was closed.")
+            return Image.new("RGB", (800, 600 + n), (n * 30 % 256, 90, 40))  # Resized as it goes.
+        ended = queue.Queue()
+        recording = qa_core.Recording("video", grab=grab, on_end=ended.put,
+                                      sound=lambda on_block, on_error: FakeSound(on_block, on_error))
+        self.assertEqual(ended.get(timeout=10), "The program being captured was closed.")
+        name, data, mime = recording.finish()
+        self.assertEqual(mime, "video/mp4")
+        self.assertGreater(len(data), 1000)
 
 
 @unittest.skipUnless(os.getenv("VCA_TEST_SERVICE"), "set VCA_TEST_SERVICE to test against a service device")
