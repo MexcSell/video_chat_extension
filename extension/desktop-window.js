@@ -26,7 +26,7 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 async function desktopCommand(cmd) {
   if (["type", "type-stop", "draft"].includes(cmd?.type) ||
-      (cmd?.type === "offscreen" && ["sync", "ask", "insert", "new", "generate", "clear", "sentences", "attach-part", "detach", "capture"].includes(cmd.cmd?.type))) {
+      (cmd?.type === "offscreen" && ["sync", "ask", "insert", "new", "generate", "clear", "sentences", "attach-part", "detach", "capture", "cases", "case", "open-case"].includes(cmd.cmd?.type))) {
     return backgroundCommand(cmd);
   }
   return { error: "Unknown window command" };

@@ -63,7 +63,10 @@ in the meeting, as a browser tab's sound is for the extension. It never
 opens the microphone, and it changes no sound setting. While it listens, a small bar next to the button
 moves with the call's sound. If the call plays through headphones or
 another device, choose it under Settings > Call audio from.
-Each Start support begins a new case, as in the extension.
+Start support begins a new case, unless a case was picked under Video
+chat case: then it continues that case, each time, so one meeting can go
+on over several runs. New starts a fresh case, and the next Start support
+goes on in it. This works as in the extension and on the website.
 
 The window
 ----------
@@ -127,9 +130,18 @@ The window
   records. Press Stop to put the recording in the question. A recording
   stops by itself after 2 minutes. It runs beside Start support and does
   not change what support sends.
-- The case bar, under the top bar, names the open case and has Save as
-  text, New and Delete case. They work as in the console. Delete case is
-  on the right, apart from the others, and asks first.
+- The case bar, under the top bar, has Video chat case, Save as text,
+  New and Delete case. Video chat case lists the account's cases, newest
+  first, with when each began and how many questions it has. Pick one
+  to read it again: it opens in every window of the account (the
+  website, the extension, this program), questions go to it, and Start
+  support continues it. The picker and the status line say which case
+  Start support continues; when it is not the case on screen, pick that
+  case from the list to continue it. While support runs, a picked case
+  is shown in this window only, and support goes on in its own case;
+  after support stops, pick it again to open it.
+  Save as text, New and Delete case work as in the console. Delete case
+  is on the right, apart from the others, and asks first.
 
 Keys in every app
 -----------------

@@ -85,6 +85,36 @@ class Conversations(unittest.TestCase):
         c.apply({"type": "state", "case_id": None, "items": []})
         self.assertEqual((c.case_id, c.items, c.listening), (None, [], False))
 
+    def test_the_video_chat_case_picker(self):
+        when = time.mktime((2026, 12, 18, 14, 3, 0, 0, 0, -1))
+        self.assertEqual(qa_core.case_choice({"id": 4, "created": when, "turns": 2}),
+                         "Case 4 · " + time.strftime("%x", time.localtime(when)) + " 14:03 · 2 questions")
+        self.assertTrue(qa_core.case_choice({"id": 4, "created": when, "turns": 1}, recording=4).endswith(" · 1 question · Listening"))
+        self.assertEqual(qa_core.case_choice({"id": 5, "created": when, "turns": 0}).count("·"), 1)
+        self.assertTrue(qa_core.case_choice({"id": 5, "created": when}, continues=5).endswith(" · Start support continues it"))
+        self.assertTrue(qa_core.case_choice({"id": 5, "created": when}, recording=6, continues=5).endswith(":03"))
+        self.assertTrue(qa_core.case_choice({"id": 5, "created": when}, tag="Start support begins a new case")
+                        .endswith(" · Start support begins a new case"))
+        # Support running in another case than the one shown is still heard; its other events are not.
+        c = Conversation()
+        c.apply({"type": "state", "case_id": 2, "items": []})
+        self.assertEqual(c.apply({"type": "recording", "case_id": 7, "listening": True}), "listening")
+        self.assertTrue(c.listening)
+        self.assertIsNone(c.apply({"type": "question", "case_id": 7, "id": 1, "text": "Live?"}))
+        self.assertEqual(c.items, [])
+
+        calls = []
+
+        class Client:
+            def json(self, method, path, data=None):
+                calls.append((method, path))
+                return {"open": 3} if path == "/api/cases" else {"type": "state", "case_id": 3, "items": []}
+        self.assertEqual(qa_core.open_case_state(Client())["case_id"], 3)
+        qa_core.open_case(Client(), "3")
+        self.assertEqual(calls, [("GET", "/api/cases"), ("GET", "/api/cases/3"), ("POST", "/api/cases/3/open")])
+        Client.json = lambda self, method, path, data=None: {"open": None}
+        self.assertEqual(qa_core.open_case_state(Client()), {"type": "state", "case_id": None, "items": []})
+
 
 class Settings(unittest.TestCase):
     def test_saved_without_the_password_and_kept_in_range(self):

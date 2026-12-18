@@ -386,6 +386,40 @@ async function main() {
   await until(async () => !(await status()).capturing, "capture to stop");
   step("  the call's sound went in and out of the question; the website's press opened the capture window");
 
+  step("Video chat case: an earlier case picked in the panel is opened, and Start support continues it");
+  const casesNow = async () => (await fetch(serverUrl + "/api/cases", { headers: { Cookie: cookie } })).json();
+  // An earlier case with a question in it, then New: the case on screen is a fresh one.
+  assert.equal((await fetch(serverUrl + "/api/ask", { method: "POST", headers: { ...json, Cookie: cookie },
+    body: JSON.stringify({ text: "A question in an earlier case?" }) })).status, 200);
+  assert.equal((await fetch(serverUrl + "/api/cases", { method: "POST", headers: { ...json, Cookie: cookie }, body: "{}" })).status, 200);
+  const picker = panel.locator(".cases .pick select");
+  await until(async () => (await picker.locator("option").count()) >= 2, "the picker to list the earlier cases", 20000)
+    .catch(async (err) => { throw new Error(err.message + ": " + JSON.stringify(await casesNow()) + " " +
+      JSON.stringify(await picker.locator("option").allInnerTexts()) + " " + await panel.locator(".msg").textContent()); });
+  const shownCase = Number(await picker.inputValue());
+  const earlier = Math.min(...(await casesNow()).cases.map((c) => c.id));
+  assert.notEqual(earlier, shownCase, "an earlier case than the one shown");
+  await picker.selectOption(String(earlier));
+  await until(async () => (await casesNow()).continues === earlier, "the picked case to be opened for the account");
+  await panel.waitForFunction((id) => document.querySelector("div").shadowRoot.querySelector(".msg").textContent ===
+    `Case ${id} is open. Start support continues it; New starts a fresh case.`, earlier, { timeout: 10000 });
+  await popup.waitForFunction((id) => document.querySelector("#continues").textContent.startsWith(`Start support continues Case ${id}.`),
+    earlier, { timeout: 20000 });
+  const before = (await casesNow()).cases.length;
+  await triggerOnCall();
+  await startSupport(popup, "luca-pw");
+  await popup.waitForFunction(() => /^Listening to this tab/.test(document.querySelector("#msg").textContent), null, { timeout: 60000 });
+  const during = await casesNow();
+  assert.deepEqual([during.recording, during.cases.length], [earlier, before], "support went on in the picked case, with no new one");
+  assert.equal(Number(await picker.inputValue()), earlier, "the panel shows the case support runs in");
+  await popup.click("#start");
+  await popup.waitForFunction(() => document.querySelector("#start").textContent === "Start support", null, { timeout: 20000 });
+  await until(async () => !(await status()).capturing, "capture to stop");
+  await panel.click(".cases .new");   // New: a fresh case, which the next Start support goes on in.
+  await until(async () => { const now = await casesNow(); return now.continues !== earlier && now.continues === now.open; },
+    "New to open a fresh case");
+  step("  picked Case " + earlier + " → Start support recorded in it; New opened a fresh case");
+
   // ---- 7. Real audio: needs a window ----
   if (headed) {
     step("Tab capture: a page playing the recording stands in for a meeting tab (headed)");

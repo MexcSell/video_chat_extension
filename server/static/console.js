@@ -1,6 +1,5 @@
 const $ = id => document.getElementById(id);
-let me, ws, signup = false, pinned = false, selected = null, latest = null;
-let viewVersion = 0, eventsDuringLoad = null, listVersion = 0;
+let me, ws, signup = false;
 // Questions & answers, as in the Windows program and the extension. Its buttons act on the case on screen, and on
 // the account being viewed with View as. This browser keeps its look (theme, text size, spacing, conversation).
 const stored = key => { try { return localStorage.getItem(key); } catch { return null; } };
@@ -38,11 +37,12 @@ const panel = VCPanel.create({
     const {run} = await api("/api/type", "POST", {text});
     return {started: true, run};
   },
-  onNew: async () => {
-    const result = await api("/api/cases", "POST");
-    if (result.case_id != null) { latest = result.case_id; await selectCase(result.case_id); }
-    return result;
-  },
+  onNew: () => api("/api/cases", "POST"),   // The new case comes back to every window as a state event.
+  // Video chat case: the account's cases. Picking one opens it in every window, and the next Start support
+  // continues it. In View as it is only shown here: the account's open case stays as its owner left it.
+  onCases: () => api("/api/cases"),
+  onCase: id => api("/api/cases/" + id),
+  onOpenCase: async id => actAs ? {state: await api("/api/cases/" + id)} : api("/api/cases/" + id + "/open", "POST"),
   onClear: case_id => api("/api/cases/" + case_id, "DELETE"),
 });
 
@@ -339,30 +339,6 @@ action("saveLlm", "modelMsg", async () => {
   await api("/api/models", "PUT", {llm: $("llm").value}); savedLlm = $("llm").value; message("modelMsg", "Model saved");
 });
 
-async function refreshCases() {
-  const version = ++listVersion;
-  const {cases, recording} = await api("/api/cases");
-  if (version !== listVersion) return;
-  const fmt = new Intl.DateTimeFormat(undefined, {dateStyle: "short", timeStyle: "short"});
-  $("cases").replaceChildren(...cases.map(c => new Option(
-    fmt.format(new Date(c.created * 1000)) + " · " + (c.title || "Video chat") + (c.id === recording ? " · Listening" : ""), c.id)));
-  if (!cases.length) $("cases").add(new Option("No cases yet", ""));
-  $("cases").value = selected ?? "";
-}
-
-async function selectCase(id) {
-  const version = ++viewVersion;
-  selected = id; pinned = id !== latest;
-  eventsDuringLoad = [];
-  const state = await api("/api/cases/" + id);
-  if (viewVersion !== version) return;
-  panel.handle({...state, mode: pinned ? "current" : me.mode});
-  // Re-fetch after a concurrent stream so a snapshot never duplicates deltas.
-  if (eventsDuringLoad.length) { eventsDuringLoad = null; return selectCase(id); }
-  eventsDuringLoad = null;
-  await refreshCases();
-}
-$("cases").onchange = () => selectCase(Number($("cases").value)).catch(err => message("qaMsg", err.message, true));
 // The Q&A window opens in this browser, on the computer showing the website, not on the one with the extension.
 $("open").onclick = () => {
   message("qaMsg");
@@ -591,30 +567,9 @@ async function eventUpdate(ev) {
   if (ev.mode) me.mode = ev.mode;
   if (Number.isInteger(ev.sentences)) { me.sentences = ev.sentences; $("sentences").value = String(ev.sentences); }
   if (ev.effort) { me.effort = ev.effort; $("effort").value = ev.effort; }
-  if (ev.type === "state") {
-    latest = ev.case_id;
-    if (!pinned || latest === selected) {
-      ++viewVersion; eventsDuringLoad = null; selected = latest; pinned = false;
-      panel.handle({...ev, mode: me.mode});
-    } else if (pinned && !((await api("/api/cases")).cases.some(c => c.id === selected))) {
-      pinned = false; selected = latest; panel.handle({...ev, mode: me.mode});
-    }
-    await refreshCases();
-  } else if (ev.type === "typing_done") {
-    panel.handle(ev);
-  } else if (ev.type === "knowledge") {
-    await refreshLessons();
-  } else if (ev.type === "case_deleted") {
-    if (ev.case_id === selected) {
-      ++viewVersion; pinned = false; eventsDuringLoad = null;
-      if (latest && latest !== selected) await selectCase(latest);
-    }
-    await refreshCases();
-  } else {
-    if (eventsDuringLoad && ev.case_id === selected) eventsDuringLoad.push(ev);
-    else if (ev.type !== "mode" || !pinned) panel.handle(ev);
-    if (ev.type === "question" || ev.type === "recording") await refreshCases();
-  }
+  if (ev.type === "state") panel.handle({...ev, mode: me.mode});
+  else if (ev.type === "knowledge") await refreshLessons();
+  else panel.handle(ev);   // The panel keeps its Video chat case list up to date from these.
 }
 function connect() {
   ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws/events" + (actAs ? "?as=" + actAs : ""));
@@ -640,7 +595,6 @@ function reconnectEvents() {
 const qaHome = {parent: $("qa").parentNode, next: $("qa").nextSibling};
 function enterView(user) {
   actAs = user.id;
-  selected = latest = null; pinned = false; eventsDuringLoad = null;
   $("viewWho").textContent = user.label || user.username;
   $("viewSlot").append($("qa"));
   document.body.classList.add("viewing");
@@ -650,7 +604,6 @@ function enterView(user) {
 function exitView() {
   if (actAs == null) return;
   actAs = null;
-  selected = latest = null; pinned = false; eventsDuringLoad = null;
   qaHome.parent.insertBefore($("qa"), qaHome.next);
   document.body.classList.remove("viewing");
   if ($("viewDialog").open) $("viewDialog").close();

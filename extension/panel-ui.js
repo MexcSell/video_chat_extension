@@ -13,7 +13,10 @@
  * between it and the answer, without autoFit or once the line is dragged), layoutChoice: false (always the question and
  * answer layout, with no Layout in Settings), and what the buttons do: onAsk(text,
  * case_id), onType(text) types the box's text like a person (F8; null stops), onInsert(text, case_id), onGenerate(case_id)
- * (F9), onNew(), onClear(case_id), onSentences(n), onDraft(text) hears the box as it is typed, onAttach(file, name) puts
+ * (F9), onNew(), onClear(case_id), onCases() lists the account's cases ({cases, recording, open, continues}, as GET
+ * /api/cases) for the Video chat case picker, onCase(id) is one case's state (shown in this panel only), onOpenCase(id)
+ * opens it for the whole account (every window shows it and the next Start support continues it; it may answer
+ * {state} to show it here only), onSentences(n), onDraft(text) hears the box as it is typed, onAttach(file, name) puts
  * a picture, recording or video in the box ({id, kind, name}), onDetach(id) takes one out again, onCapture(kind, action,
  * run) captures the terminal's screen ("image") or records its sound ("audio") or screen ("video"): action "start",
  * then "stop" for a recording; it answers {attachment}, {recording: true, run}, {error}, or {pending: run} when the
@@ -79,6 +82,10 @@
 /* The case: which conversation is open, and what can be done with it. Delete case stands apart on the right. */
 .cases{flex:none;display:flex;align-items:center;gap:6px;padding:0 8px 6px;background:var(--rail-bg)}
 .cases .case{font-weight:700;color:var(--muted);margin-right:4px;white-space:nowrap}
+.cases .pick{display:flex;align-items:center;gap:6px;min-width:0;margin-right:4px;font-weight:700;color:var(--muted);white-space:nowrap}
+.cases .pick select{min-width:0;max-width:340px;font:inherit;font-weight:400;color:var(--ink);background:var(--btn);border:0;border-radius:3px;
+  padding:3px 6px;cursor:pointer;text-overflow:ellipsis}
+.cases .pick[hidden],.cases .case[hidden]{display:none}
 .cases .del{margin-left:auto}
 /* Transparency, Text size and Spacing, always in reach; Settings opens a second row. */
 .look{flex:none;display:flex;align-items:center;flex-wrap:wrap;gap:4px 16px;padding:2px 10px 6px;background:var(--rail-bg);
@@ -326,7 +333,9 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
           ${o.onClose ? barButton("close", mode === "overlay" ? "Hide" : "Close", mode === "overlay" ? "Hide the panel" : "Close the window") : ""}
         </div>
       </div>
-      <div class="cases"><span class="case">New case</span><button type="button" class="save"
+      <div class="cases"><span class="case">New case</span><label class="pick" hidden
+        title="Pick a case to see it again. Opened, it shows in every window, and Start support continues it (New starts a fresh one). While support runs, a case picked is only shown here.">Video chat case<select
+        aria-label="Video chat case"></select></label><button type="button" class="save"
         title="Save the questions and answers as a text file" disabled>Save as text</button><button type="button" class="new"
         title="Start a new conversation">New</button><button type="button" class="del" data-a="clear"
         title="Delete this case and its questions and answers">Delete case</button></div>
@@ -395,6 +404,64 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     const save = $(".cases .save"), newCase = $(".cases .new"), del = $(".cases .del"), caseLabel = $(".cases .case");
     askButton.hidden = !o.onAsk; typ.hidden = !o.onType; insert.hidden = !o.onInsert; generate.hidden = !o.onGenerate;
     newCase.hidden = !o.onNew; del.hidden = !o.onClear;
+    // ---- Video chat case: the account's cases, newest first; picking one shows it ----
+    const picker = $(".cases .pick"), pickBox = picker.querySelector("select");
+    picker.hidden = !o.onCases; caseLabel.hidden = !!o.onCases;
+    let caseList = { cases: [] }, listVersion = 0, listTimer = null, drawnFor;
+    const when = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
+    // Each case says when it began and how many questions it has; the one support listens in, or the one the next
+    // Start support continues. A case shown but not continued (nothing picked, or viewed here while support ran) says
+    // what Start support does instead, and picking it from the list opens it.
+    const SHOWN_HERE = "Support goes on in its own case.";
+    const caseText = (c, tag) => ["Case " + c.id, when.format(new Date(c.created * 1000)),
+      c.turns ? c.turns + (c.turns === 1 ? " question" : " questions") : "", tag].filter(Boolean).join(" · ");
+    function drawCases() {
+      if (!o.onCases) return;
+      const { cases = [], recording = null, continues = null } = caseList;
+      const options = cases.map(c => new Option(caseText(c, c.id === recording ? "Listening"
+        : recording == null && c.id === continues ? "Start support continues it" : ""), c.id));
+      const shown = cases.find(c => c.id === caseId);
+      let value = caseId == null ? "" : String(caseId);
+      if (caseId == null) options.unshift(new Option("New case", ""));
+      else if (!shown) options.unshift(new Option("Case " + caseId, caseId));
+      else if (o.onOpenCase && !listening && recording == null && continues !== caseId) {
+        options.unshift(new Option(caseText(shown, continues != null ? `Start support continues Case ${continues}`
+          : "Start support begins a new case"), ""));
+        value = "";
+      }
+      pickBox.replaceChildren(...options);
+      pickBox.value = value;
+      drawnFor = caseId;
+    }
+    async function refreshCases() {
+      if (!o.onCases) return;
+      const version = ++listVersion;
+      try {
+        const result = await o.onCases();
+        if (version !== listVersion || !result || result.error) return;
+        caseList = result;
+        drawCases();
+      } catch { /* The list stays as it was; the next event refreshes it. */ }
+    }
+    const casesSoon = () => { clearTimeout(listTimer); listTimer = setTimeout(refreshCases, 250); };
+    // Picked: opened for the whole account (every window, and the next Start support continues it). While support runs
+    // it is only shown here, and the live case's events wait until it is picked again; once support stops, it can be
+    // picked again to open it.
+    pickBox.onchange = async () => {
+      const id = Number(pickBox.value);
+      // The case on screen, picked again: opened, unless the next Start support continues it already.
+      if (!id || (id === caseId && (listening || !o.onOpenCase || caseList.continues === id))) return;
+      status("");
+      try {
+        const local = listening || !o.onOpenCase;
+        const result = local ? { state: await o.onCase(id) } : await o.onOpenCase(id);
+        if (!result || result.error || result.state?.error) throw new Error(result?.error || result?.state?.error || "Connection lost");
+        if (result.state) {
+          handle({ ...result.state, type: "state", listening });
+          status(listening ? `Case ${id} is shown here. ${SHOWN_HERE}` : `Case ${id} is shown in this window only.`);
+        } else status(`Case ${id} is open. Start support continues it; New starts a fresh case.`);
+      } catch (err) { status(err.message, true); drawCases(); }
+    };
     askForm.hidden = !o.onAsk && !o.onType && !o.onInsert;
     // The buttons do not take the focus from the box (Typing, from the page's text box).
     for (const b of [typ, insert, generate]) b.addEventListener("mousedown", e => e.preventDefault());
@@ -415,6 +482,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       askButton.disabled = asking;
       del.disabled = caseId == null;
       caseLabel.textContent = caseId != null ? "Case " + caseId : "New case";
+      if (o.onCases && drawnFor !== caseId) drawCases();
       typ.classList.toggle("on", typing);
       typ.firstChild.textContent = typing ? "Stop typing" : "Typing";
       typ.lastChild.hidden = typing;
@@ -972,6 +1040,21 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     reset();
 
     function handle(ev) {
+      if (["state", "question", "recording", "case_deleted"].includes(ev.type)) casesSoon();   // The list, up to date.
+      // Support starting or stopping is heard also while another case is shown here.
+      if (ev.type === "recording" && ev.case_id !== caseId) {
+        listening = !!ev.listening; showState();
+        if (!listening && msg.textContent.endsWith(SHOWN_HERE)) status("");   // Support stopped: no longer so.
+      }
+      // The case shown here was deleted elsewhere: show the account's open case instead.
+      if (ev.type === "case_deleted" && ev.case_id === caseId && o.onCases && o.onCase) {
+        o.onCases().then(async list => {
+          if (caseId !== ev.case_id || !list || list.error) return;
+          const state = list.open != null ? await o.onCase(list.open) : { case_id: null, items: [] };
+          if (caseId === ev.case_id && state && !state.error) handle({ ...state, type: "state", listening });
+        }).catch(() => {});
+        return;
+      }
       if (ev.type !== "state" && ev.case_id != null && ev.case_id !== caseId) return;
       if (ev.mode) answerMode = ev.mode;
       if (ev.sentences) showSentences(ev.sentences);

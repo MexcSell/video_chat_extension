@@ -241,6 +241,7 @@ class Assistant:
         self.typists = {}  # websocket -> owner, for extensions that can type into a page (Typing in /panel)
         self.windowers = {}  # websocket -> owner, for extensions that can open their own Q&A window (Open window)
         self.capturers = {}  # websocket -> owner, for extensions that capture their computer (Capture-Image/Audio/Video)
+        self.opened = {}  # owner -> the case picked from the list: open in every window, and the next Start support continues it
         # Files put in the question box, until their question is asked: id -> {owner, path, kind, name, mime, size, t}.
         self.attachments = {}
         # Sign-ins waiting for the administrator: digest of the app's ticket -> request (see login()).
@@ -342,21 +343,35 @@ class Assistant:
         if tail and not tail.done():
             tail.set_result(None)
 
+    def current(self, owner):
+        """The case the account has open, which every window shows: the one support runs in, else the one picked from
+        the list (opened), else the newest."""
+        for cid in (self.recordings[owner][0] if owner in self.recordings else None, self.opened.get(owner)):
+            if cid is not None and (case := self.store.case(owner, cid)):
+                return case
+        self.opened.pop(owner, None)   # Picked, then deleted.
+        return self.store.latest(owner)
+
     async def create_case(self, owner):
+        """A fresh case, open in every window. Nothing picked is continued any more."""
+        self.opened.pop(owner, None)
         case = self.store.create_case(owner)
         await self.emit(owner, self.state(case))
         return case
 
     async def roll_if_stale(self, uid, box):
-        """While recording, start a new case 6 hours after the current one began, and go on recording
-        into it. box.case_id tracks the case this capture now writes to."""
+        """While recording, start a new case 6 hours after support began in the current one (box.since), and go on
+        recording into it. box.case_id tracks the case this capture now writes to."""
         entry = self.recordings.get(uid)
         if not entry or entry[0] != box.case_id:
             return
         case = self.store.case(uid, box.case_id)
-        if not case or time.time() - case["created"] < CASE_MAX_AGE:
+        if not case or time.time() - max(case["created"], getattr(box, "since", 0)) < CASE_MAX_AGE:
             return
         new = self.store.create_case(uid)
+        box.since = time.time()
+        if self.opened.get(uid) == case["id"]:
+            self.opened[uid] = new["id"]
         self.partials.pop(box.case_id, None)
         box.case_id = new["id"]
         self.recordings[uid] = (new["id"], entry[1])
@@ -1501,7 +1516,24 @@ async def cases(request):
     rows = app.store.rows("""SELECT c.id,c.title,c.created,COUNT(t.id) AS turns FROM cases c
                              LEFT JOIN turns t ON t.case_id=c.id
                              WHERE c.owner=? GROUP BY c.id ORDER BY c.id DESC""", (uid,))
-    return web.json_response({"cases": rows, "recording": app.recordings[uid][0] if uid in app.recordings else None})
+    case = app.current(uid)
+    return web.json_response({"cases": rows, "recording": app.recordings[uid][0] if uid in app.recordings else None,
+                              "open": case["id"] if case else None, "continues": app.opened.get(uid)})
+
+
+async def open_case(request):
+    """Pick an earlier case from the list: it opens in every window of the account, questions go to it, and the next
+    Start support continues it (New starts a fresh one). Not while support runs in another case, and never for an
+    account viewed with View as: the administrator would move that person's own windows."""
+    app, uid = request.app[APP], request[USER]["id"]
+    if "as" in request.query:
+        fail(403, "Only the account itself opens its cases in its windows")
+    case = owned_case(request, request.match_info["id"])
+    if uid in app.recordings and app.recordings[uid][0] != case["id"]:
+        fail(409, "Stop support to open another case")
+    app.opened[uid] = case["id"]
+    await app.emit(uid, app.state(case))
+    return web.json_response({"ok": True, "case_id": case["id"]})
 
 
 async def case_detail(request):
@@ -1512,20 +1544,20 @@ async def case_detail(request):
     cid = case["id"]
     if uid in app.recordings and app.recordings[uid][0] == cid:
         fail(409, "Stop support before deleting this case")
-    newest = app.store.latest(uid)["id"] == cid
+    shown = app.current(uid)["id"] == cid
     app.cancel_answers(cid)
     app.store.write("DELETE FROM cases WHERE id=?", (cid,))
     app.partials.pop(cid, None)
     await app.emit(uid, {"type": "case_deleted", "case_id": cid})
-    if newest:
-        await app.emit(uid, app.state(app.store.latest(uid)))
+    if shown:
+        await app.emit(uid, app.state(app.current(uid)))
     return web.json_response({"ok": True})
 
 
 async def clear(request):
-    # Older panels clear the visible history. Scope that operation to the owner's latest case.
+    # Older panels clear the visible history. Scope that operation to the owner's open case.
     app, uid = request.app[APP], request[USER]["id"]
-    case = app.store.latest(uid)
+    case = app.current(uid)
     if case:
         cid = case["id"]
         recording = app.recordings.get(uid)
@@ -1555,7 +1587,7 @@ async def ask(request):
     files = [app.attachments.get(i) for i in dict.fromkeys(ids)]
     if not all(item and item["owner"] == uid for item in files):
         fail(400, "A file in the question box is gone. Remove it and add it again.")
-    case = owned_case(request, data["case_id"]) if data.get("case_id") is not None else app.store.latest(uid)
+    case = owned_case(request, data["case_id"]) if data.get("case_id") is not None else app.current(uid)
     if not case:
         case = await app.create_case(uid)
     for i in ids:
@@ -1652,7 +1684,7 @@ async def insert(request):
     text = data.get("text")
     if not isinstance(text, str) or not 0 < len(text.strip()) <= 20000:
         fail(400, "Type an answer of up to 20,000 characters first")
-    case = owned_case(request, data["case_id"]) if data.get("case_id") is not None else app.store.latest(uid)
+    case = owned_case(request, data["case_id"]) if data.get("case_id") is not None else app.current(uid)
     turn = case and app.store.one("SELECT id FROM turns WHERE case_id=? ORDER BY id DESC LIMIT 1", (case["id"],))
     if not turn:
         fail(409, "There is no question to answer yet. Ask one first, then Insert puts its answer in.")
@@ -1665,15 +1697,16 @@ async def insert(request):
 
 
 async def new_case(request):
-    """Start a new conversation. An empty latest case is reused, so pressing New twice makes one case."""
+    """Start a new conversation. An empty newest case is reused, so pressing New twice makes one case. It is opened like
+    a case picked from the list: the next Start support continues it."""
     app, uid = request.app[APP], request[USER]["id"]
     if uid in app.recordings:
         fail(409, "Stop support before starting a new conversation")
     case = app.store.latest(uid)
-    if case and not case["draft"] and not app.store.one("SELECT 1 FROM turns WHERE case_id=?", (case["id"],)):
-        await app.emit(uid, app.state(case))
-    else:
-        case = await app.create_case(uid)
+    if not case or case["draft"] or app.store.one("SELECT 1 FROM turns WHERE case_id=?", (case["id"],)):
+        case = app.store.create_case(uid)
+    app.opened[uid] = case["id"]   # The next Start support goes on in it, so no empty case is left behind.
+    await app.emit(uid, app.state(case))
     return web.json_response({"ok": True, "case_id": case["id"]})
 
 
@@ -1840,7 +1873,7 @@ async def ws_events(request):
         app.capturers[ws] = user["id"]
     try:
         # Every event goes out as it happens. Extensions that ask for ?batch=1 accept single events too.
-        await ws.send_json(dict(app.state(app.store.latest(user["id"])), mode=user["mode"], sentences=user["sentences"],
+        await ws.send_json(dict(app.state(app.current(user["id"])), mode=user["mode"], sentences=user["sentences"],
                                     effort=user["effort"], cps=app.typing["cps"], casual=app.typing["casual"]))
         async for _ in ws:
             pass
@@ -1967,13 +2000,17 @@ async def typed(request):
 
 
 async def capture_case(app, uid, request):
-    """Resume the case named by the capture socket, or open a new one."""
+    """The case a Start support writes to: the one the capture socket names (it reconnects), else the case picked from
+    the list (support continues it), else a new one."""
     resume = request.query.get("case_id")
-    if not resume:
+    if not resume and uid not in app.opened:
         return await app.create_case(uid)
-    case = app.store.case(uid, resume)
-    if not case or case["id"] != app.store.latest(uid)["id"]:
-        raise ValueError("This case is no longer active")
+    case = app.store.case(uid, resume) if resume else app.current(uid)
+    if not case:
+        raise ValueError("This case is no longer there")
+    if (not resume and app.opened.get(uid) == case["id"] and not case["draft"]
+            and not app.store.one("SELECT 1 FROM turns WHERE case_id=?", (case["id"],))):
+        app.opened.pop(uid, None)   # Empty (New made it): support starts in it once; after that, a new case each time.
     return case
 
 
@@ -2050,7 +2087,7 @@ async def ws_text(request):
         except ValueError as exc:
             error = str(exc)
         else:
-            box = SimpleNamespace(case_id=cid)
+            box = SimpleNamespace(case_id=cid, since=time.time())
             partial, transcript = publishers(app, uid, box, mode)
             session = TextSession(ws, mode)
             app.recordings[uid] = (cid, session)
@@ -2191,7 +2228,7 @@ async def ws_audio(request):
             await ws.close()
             return ws
         cid = case["id"]
-        box = SimpleNamespace(case_id=cid)
+        box = SimpleNamespace(case_id=cid, since=time.time())
         partial, transcript = publishers(app, uid, box, mode)
         recording = Recording(app.speech, name, mode, transcript, partial)
         app.recordings[uid] = (cid, recording)
@@ -2401,7 +2438,7 @@ async def account(request):
 
 async def health(request):
     app, uid = request.app[APP], request[USER]["id"]
-    case = app.store.latest(uid)
+    case = app.current(uid)
     items = app.store.one("SELECT COUNT(*) FROM turns WHERE case_id=?", (case["id"],))[0] if case else 0
     return web.json_response({"ok": True, "stt": app.speech_name, "llm": app.endpoint, "items": items,
                               "text": True,  # Accepts text from in-browser recognizers at /ws/text.
@@ -2445,7 +2482,7 @@ def make_app(directory=None):
         web.get("/api/models", models), web.put("/api/models", configure), web.get("/api/models/llm", llm_ids),
         web.get("/api/models/codex/login", codex_login), web.post("/api/models/codex/login", codex_login),
         web.post("/api/models/codex/check", check_codex),
-        web.get("/api/cases", cases), web.post("/api/cases", new_case), web.get("/api/cases/{id}", case_detail), web.delete("/api/cases/{id}", case_detail),
+        web.get("/api/cases", cases), web.post("/api/cases", new_case), web.get("/api/cases/{id}", case_detail), web.post("/api/cases/{id}/open", open_case), web.delete("/api/cases/{id}", case_detail),
         web.post("/api/ask", ask), web.post("/api/insert", insert), web.post("/api/generate", generate), web.post("/api/clear", clear),
         web.post("/api/type", type_text), web.post("/api/type/done", typed),
         web.post("/api/attachments", attach), web.delete("/api/attachments/{id}", attach),

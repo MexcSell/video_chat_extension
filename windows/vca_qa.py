@@ -160,6 +160,9 @@ SHELL = {"Shell_TrayWnd", "Shell_SecondaryTrayWnd", "NotifyIconOverflowWindow", 
          "Progman", "WorkerW", "Windows.UI.Core.CoreWindow", "XamlExplorerHostIslandWindow"}
 
 
+SHOWN_HERE = "Support goes on in its own case."  # A case picked while support runs is shown in this window only.
+
+
 def window_class(window):
     name = ctypes.create_unicode_buffer(256)
     ctypes.windll.user32.GetClassNameW(ctypes.c_void_p(window), name, 256)
@@ -257,6 +260,8 @@ class App:
         self.typing = None            # The stop flag of the Typing run in progress.
         self.last_window = None       # The last window of another app that had the focus: Typing types there.
         self.audio_level, self.dirty, self.hidden_told = 0.0, set(), False
+        self.case_list = {"cases": []}  # GET /api/cases: the Video chat case picker's list.
+        self.cases_timer = self.drawn_cases = None
         self.files = []               # The files in the question box: {id, kind, name, uploading, thumb}.
         self.recording = None         # Capture-Audio or Capture-Video running: {kind, rec, timer}.
         self.keyboard = Keyboard() if IS_WINDOWS else None
@@ -364,8 +369,15 @@ class App:
         # The case: which conversation is open, and what can be done with it, at the top where it is found first.
         # Delete case stands apart on the right, so it is not pressed in place of New.
         cases = self.cases_bar = themed(tk.Frame(r, padx=8, pady=2), bg="rail")
-        self.case_label = themed(tk.Label(cases, text="", font=self.fonts["bold"], anchor="w"), bg="rail", fg="muted")
-        self.case_label.pack(side="left", padx=(0, 10))
+        # Video chat case: the account's cases, newest first. Picking one opens it in every window, and the next
+        # Start support continues it.
+        themed(tk.Label(cases, text="Video chat case", font=self.fonts["ui"]), bg="rail", fg="muted").pack(side="left", padx=(0, 4))
+        self.case_var = tk.StringVar(value="New case")
+        self.case_menu = tk.OptionMenu(cases, self.case_var, "New case")
+        self.case_menu.configure(relief="flat", bd=0, highlightthickness=0, font=self.fonts["bold"], anchor="w")
+        themed(self.case_menu, bg="button", fg="ink", activebackground="active", activeforeground="ink")
+        themed(self.case_menu["menu"], bg="entry", fg="ink", activebackground="on", activeforeground="ink")
+        self.case_menu.pack(side="left", padx=(0, 10))
         self.save_button = button(cases, "Save as text", self.save_text)
         self.save_button.pack(side="left", padx=(0, 6))
         button(cases, "New", self.new_case).pack(side="left")
@@ -893,7 +905,13 @@ class App:
         self.status()
 
     def event(self, ev):
-        if ev.get("type") == "case_deleted":
+        kind = ev.get("type")
+        if kind in ("state", "question", "recording", "case_deleted"):
+            self.refresh_cases()
+        if (kind == "recording" and not ev.get("listening") and ev.get("case_id") != self.conv.case_id
+                and self.msg.cget("text").endswith(SHOWN_HERE)):
+            self.message("")   # Support stopped: the case shown here is no longer beside it.
+        if kind == "case_deleted":
             if ev.get("case_id") == self.conv.case_id:
                 self.reload_latest()
             return
@@ -910,10 +928,41 @@ class App:
             self.dirty.add(changed)
 
     def reload_latest(self):
-        def fetch():
-            cases = self.client.json("GET", "/api/cases").get("cases") or []
-            return self.client.json("GET", f"/api/cases/{cases[0]['id']}") if cases else {"type": "state", "items": []}
-        self.work(fetch, self.event)
+        """The case shown here was deleted: show the account's open case."""
+        self.work(lambda: core.open_case_state(self.client), lambda state: self.event({**state, "type": "state"}))
+
+    # -- Video chat case: the picker --
+    def refresh_cases(self):
+        if self.cases_timer:
+            self.root.after_cancel(self.cases_timer)
+        self.cases_timer = self.root.after(250, self.fetch_cases)
+
+    def fetch_cases(self):
+        self.cases_timer = None
+        if self.signed_in:
+            self.work(lambda: self.client.json("GET", "/api/cases"), self.got_cases, lambda _: None)
+
+    def got_cases(self, result):
+        self.case_list = result if isinstance(result, dict) else {"cases": []}
+        self.dirty.add("cases")
+
+    def pick_case(self, case_id):
+        """Picked: opened for the whole account, also the case on screen when nothing was picked. While support runs it
+        is only shown here, and the live case's questions wait until it is picked again."""
+        live = bool(self.support) or self.conv.listening
+        if case_id == self.conv.case_id and (live or self.case_list.get("continues") == case_id):
+            return
+        self.message("")
+        if live:
+            def shown(state):
+                self.event({**state, "type": "state", "listening": True})
+                self.message(f"Case {case_id} is shown here. {SHOWN_HERE}")
+            self.work(lambda: self.client.json("GET", f"/api/cases/{case_id}"), shown)
+        else:
+            self.work(lambda: core.open_case(self.client, case_id), lambda _: self.message(
+                f"Case {case_id} is open. Start support continues it; New starts a fresh case."))
+        self.drawn_cases = None   # Until the case comes, the picker shows the one on screen.
+        self.dirty.add("cases")
 
     def redraw(self):
         dirty, self.dirty = self.dirty, set()
@@ -929,7 +978,22 @@ class App:
 
     def draw_case(self):
         case_id = self.conv.case_id
-        self.case_label.configure(text=f"Case {case_id}" if case_id is not None else "New case")
+        cases, recording = self.case_list.get("cases") or [], self.case_list.get("recording")
+        continues, live = self.case_list.get("continues"), bool(self.support) or self.conv.listening
+        key = (case_id, recording, continues, live, tuple((c["id"], c.get("turns")) for c in cases))
+        if key != self.drawn_cases:
+            self.drawn_cases = key
+            menu = self.case_menu["menu"]
+            menu.delete(0, "end")
+            for case in cases:
+                menu.add_command(label=core.case_choice(case, recording, continues),
+                                 command=lambda cid=case["id"]: self.pick_case(cid))
+            shown = next((c for c in cases if c["id"] == case_id), None)
+            # Shown but not continued: what Start support does instead. Picking the case from the list opens it.
+            tag = "" if not shown or live or recording is not None or continues == case_id else \
+                f"Start support continues Case {continues}" if continues is not None else "Start support begins a new case"
+            self.case_var.set(core.case_choice(shown, recording, continues, tag) if shown
+                              else f"Case {case_id}" if case_id is not None else "New case")
         self.save_button.configure(state="normal" if self.conv.items else "disabled")
         self.delete_button.configure(state="normal" if case_id is not None else "disabled")
 
@@ -1094,7 +1158,9 @@ class App:
             elif self.conv.listening:
                 text = "Support is running elsewhere (the browser extension)"
             elif self.events and self.events.ws:
-                text = "Connected · " + (self.settings["username"] or "")
+                continues = self.case_list.get("continues")
+                text = " · ".join(filter(None, ["Connected", self.settings["username"],
+                                                continues is not None and f"Start support continues Case {continues}"]))
             else:
                 text = "Connecting…"
         self.state_label.configure(text=text)

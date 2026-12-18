@@ -54,6 +54,10 @@ const panel = VCPanel.create({
   },
   onInsert: (text, case_id) => request("/api/insert", "POST", {text, case_id}),
   onNew: () => request("/api/cases", "POST", {}),
+  // Video chat case: picking one opens it in every window, and the next Start support continues it.
+  onCases: () => request("/api/cases", "GET"),
+  onCase: id => request("/api/cases/" + id, "GET"),
+  onOpenCase: id => request("/api/cases/" + id + "/open", "POST", {}),
   onSentences: sentences => request("/api/sentences", "PUT", {sentences}),
   beginMove: async () => { let x = 0, y = 0; return (dx, dy) => { window.moveBy(dx-x,dy-y); x=dx; y=dy; }; },
 });

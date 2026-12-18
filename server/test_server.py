@@ -305,6 +305,74 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.call("GET", f"/api/cases/{cid}", key))["listening"])
         self.assertIsNone((await self.call("GET", "/api/cases", key))["recording"])
 
+    async def test_an_earlier_case_is_opened_and_support_continues_it(self):
+        """Picking an earlier case in the list opens it for the account: every window shows it, questions go to it, and
+        the next Start support continues it, with its earlier questions and answers before the new ones. New starts
+        a fresh case and opens it the same way, so Start support goes on in it and leaves no empty case behind. A case made long ago does not roll into a new one: the 6 hours count from Start support."""
+        app = self.service[APP]
+        key = await self.member()
+        uid = await self.uid("member")
+        first = (await self.call("POST", "/api/ask", key, {"text": "First?"}))["case_id"]
+        app.store.write("UPDATE cases SET created=? WHERE id=?", (time.time() - 7 * 3600, first))
+        await self.call("POST", "/api/cases", key, {})
+        newest = (await self.call("POST", "/api/ask", key, {"text": "Elsewhere?"}))["case_id"]
+        self.assertNotEqual(first, newest)
+        while app.answers:
+            await asyncio.sleep(0.01)
+        listed = await self.call("GET", "/api/cases", key)
+        self.assertEqual((listed["open"], listed["continues"]), (newest, newest), "New opened its case; Ask went to it")
+
+        events = await self.socket("/ws/events", key)
+        self.assertEqual((await events.receive_json(timeout=5))["case_id"], newest)
+        await self.call("POST", f"/api/cases/{first}/open", key)
+        opened = await events.receive_json(timeout=5)
+        self.assertEqual((opened["type"], opened["case_id"], [t["question"] for t in opened["items"]]),
+                         ("state", first, ["First?"]), "every window shows the case picked")
+        listed = await self.call("GET", "/api/cases", key)
+        self.assertEqual((listed["open"], listed["continues"]), (first, first))
+        again = await self.socket("/ws/events", key)
+        self.assertEqual((await again.receive_json(timeout=5))["case_id"], first, "a window that connects shows it too")
+        await again.close()
+        other = await self.member("other")
+        await self.call("POST", f"/api/cases/{first}/open", other, status=404)
+        await self.call("POST", f"/api/cases/{first}/open?as={uid}", self.admin, status=403)
+
+        prompts = []
+        real = app.model_stream
+
+        def model_stream(user, model, messages, notes=False):
+            prompts.append([m["content"] for m in messages[1:]])
+            return real(user, model, messages, notes)
+        with patch.object(app, "model_stream", model_stream):
+            ws = await self.capture("/ws/text", key)
+            self.assertEqual((await ws.receive_json())["case_id"], first, "Start support continues the case picked")
+            self.assertEqual((await self.call("GET", "/api/cases", key))["recording"], first)
+            await self.call("POST", f"/api/cases/{newest}/open", key, status=409)   # Not while support runs in another.
+            await ws.send_json({"type": "final", "text": "Second?", "boundary": True})
+            while (msg := await events.receive_json(timeout=5))["type"] != "answer_done":
+                self.assertNotEqual(msg.get("case_id"), newest)
+            await ws.close()
+        items = (await self.call("GET", f"/api/cases/{first}", key))["items"]
+        self.assertEqual([t["question"] for t in items], ["First?", "Second?"], "no roll into a new case")
+        self.assertEqual(prompts[-1][:3], ["First?", "An answer.", "Second?"], "the earlier turns come first")
+        await self.call("POST", "/api/ask", key, {"text": "Third?"})
+        self.assertEqual(len((await self.call("GET", f"/api/cases/{first}", key))["items"]), 3, "Ask goes to it too")
+
+        fresh = (await self.call("POST", "/api/cases", key, {}))["case_id"]
+        self.assertNotIn(fresh, (first, newest))
+        listed = await self.call("GET", "/api/cases", key)
+        self.assertEqual((listed["open"], listed["continues"]), (fresh, fresh), "New: a fresh case, opened")
+        ws = await self.capture("/ws/text", key)
+        self.assertEqual((await ws.receive_json())["case_id"], fresh, "Start support goes on in the case New made")
+        await ws.close()
+        self.assertIsNone((await self.call("GET", "/api/cases", key))["continues"], "once: then a new case each time")
+        self.assertEqual(len((await self.call("GET", "/api/cases", key))["cases"]), 3, "no empty case left behind")
+        await self.call("POST", f"/api/cases/{first}/open", key)
+        await self.call("DELETE", f"/api/cases/{first}", key)
+        listed = await self.call("GET", "/api/cases", key)
+        self.assertEqual((listed["open"], listed["continues"]), (fresh, None), "the case picked is deleted: the newest, not picked")
+        await events.close()
+
     async def test_delete_case_still_works(self):
         key = await self.member()
         uid = await self.uid("member")
@@ -1928,10 +1996,13 @@ class AssistantTest(unittest.IsolatedAsyncioTestCase):
         await ws.send_json({"type": "final", "text": "First question?", "boundary": True})
         self.assertEqual((await wait("question"))["case_id"], cid)
         await wait("answer_done")
-        # Make the case older than six hours. The next utterance opens a fresh case and keeps recording.
+        # Seven hours later: the next utterance opens a fresh case and keeps recording. The hours count from Start
+        # support (an earlier case continued is as old as it is), so the case's own age alone does not roll it.
         self.service[APP].store.write("UPDATE cases SET created=? WHERE id=?", (time.time() - 7 * 3600, cid))
-        await ws.send_json({"type": "final", "text": "Second question?", "boundary": True})
-        new_cid = (await wait("state"))["case_id"]
+        later = time.time() + 7 * 3600
+        with patch("server.time.time", side_effect=lambda: later):
+            await ws.send_json({"type": "final", "text": "Second question?", "boundary": True})
+            new_cid = (await wait("state"))["case_id"]
         self.assertNotEqual(new_cid, cid)
         question = await wait("question")
         self.assertEqual((question["case_id"], question["text"]), (new_cid, "Second question?"))

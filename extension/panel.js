@@ -26,6 +26,9 @@
     onCapture: (kind, action, run) => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "capture", kind, action, run } }),
     onInsert: (text, case_id) => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "insert", text, case_id } }),
     onNew: () => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "new" } }),
+    onCases: () => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "cases" } }),
+    onCase: id => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "case", id } }),
+    onOpenCase: id => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "open-case", id } }),
     onSentences: sentences => chrome.runtime.sendMessage({ to: "bg", type: "offscreen", cmd: { type: "sentences", sentences } }),
     // moving the OS window: dragging anywhere in the panel repositions it
     beginMove: async () => {

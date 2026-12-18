@@ -659,6 +659,11 @@ async function command(msg) {
     case "capture-result": windowResult(String(msg.run || ""), msg.result || {}); break;
     case "insert": return api("/api/insert", "POST", {text: msg.text, ...(msg.case_id != null && {case_id: msg.case_id})});
     case "new": return api("/api/cases", "POST", {});
+    // Video chat case: the list, one case (shown in that window only), and opening one for every window. The
+    // next Start support continues the opened case.
+    case "cases": return api("/api/cases");
+    case "case": return api("/api/cases/" + Number(msg.id));
+    case "open-case": return api("/api/cases/" + Number(msg.id) + "/open", "POST", {});
     case "sentences": return api("/api/sentences", "PUT", {sentences: msg.sentences});
     case "mode":
       await api("/api/mode", "PUT", {mode: msg.mode});

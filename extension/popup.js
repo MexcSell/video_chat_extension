@@ -29,6 +29,13 @@ function gateText() {
   return ["", false];
 }
 
+let continues = null;   // The case the next Start support continues, if one was picked.
+async function loadContinues() {
+  if (!st.signedIn) return;
+  const r = await cmd({ type: "cases" }).catch(() => null);
+  if (r && !r.error) { continues = r.continues ?? null; render(); }
+}
+
 function render() {
   if (st.signedIn) signedOutHere = false;
   const [gate, gateErr] = gateText();
@@ -45,6 +52,9 @@ function render() {
   $("start").disabled = !st.connected && !st.capturing;
   $("start").textContent = st.capturing ? "Stop support" : "Start support";
   $("start").classList.toggle("on", st.capturing);
+  // An earlier case picked under Video chat case in Questions & answers: Start support goes on with it.
+  $("continues").textContent = continues != null ? "Start support continues Case " + continues + ". New in Questions & answers starts a fresh case." : "";
+  $("continues").hidden = !live || !!st.capturing || continues == null;
   $("overlay").disabled = false;
 }
 
@@ -75,6 +85,7 @@ async function init() {
   if (st.signedIn) await manualFirst();
   describe();
   render();
+  loadContinues();
   settle();
 }
 // A status asked for above can be older than an ext-status event that arrived meanwhile ("connected"), and was
@@ -186,7 +197,7 @@ chrome.runtime.onMessage.addListener((msg) => {
     if (!st.signedIn) closeStart();
     if (st.waiting && $("startDialog").open) $("startMsg").textContent = st.waiting;
     render();
-  }
+  } else if (msg.to === "ui" && ["state", "recording", "case_deleted"].includes(msg.ev?.type)) loadContinues();
 });
 
 init();

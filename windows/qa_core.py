@@ -148,6 +148,31 @@ def conversation_file(case_id, when):
 
 
 # ---- the conversation on screen ----
+def case_choice(case, recording=None, continues=None, tag=""):
+    """One case in the Video chat case picker, as the web panel lists it: "Case 4 · 18/12/2026 14:03 · 2 questions",
+    then "Listening" for the case support listens in, or "Start support continues it" for the case picked."""
+    turns = case.get("turns") or 0
+    tag = tag or ("Listening" if case["id"] == recording
+                  else "Start support continues it" if recording is None and case["id"] == continues else "")
+    parts = [f"Case {case['id']}", time.strftime("%x %H:%M", time.localtime(case.get("created") or 0)),
+             f"{turns} question{'s' if turns != 1 else ''}" if turns else "", tag]
+    return " · ".join(p for p in parts if p)
+
+
+def open_case(client, case_id):
+    """Open an earlier case for the whole account: every window shows it, and the next Start support continues it."""
+    return client.json("POST", f"/api/cases/{int(case_id)}/open", {})
+
+
+def open_case_state(client):
+    """The account's open case (the one picked, or the newest), as a state event: shown after the one here was
+    deleted."""
+    open_id = client.json("GET", "/api/cases").get("open")
+    if open_id is None:
+        return {"type": "state", "case_id": None, "items": []}
+    return client.json("GET", f"/api/cases/{int(open_id)}")
+
+
 class Conversation:
     """The account's latest case and settings, kept up to date from the service device's events, as the
     extension keeps them. apply() says what changed: "all", "item", "live", "listening", "settings" or None.
@@ -214,6 +239,9 @@ class Conversation:
             return "all"
         if kind in ("mode", "sentences", "effort", "typing_speed"):
             return changed or "settings"
+        if kind == "recording":   # Support starting or stopping, also in a case other than the one shown.
+            self.listening = bool(ev.get("listening"))
+            return "listening"
         if ev.get("case_id") is not None and ev["case_id"] != self.case_id:
             return changed
         if kind == "question":
@@ -231,9 +259,6 @@ class Conversation:
                 self.draft, self.partial = ev.get("text") or "", ""
             self.new_words(before)
             return "live"
-        if kind == "recording":
-            self.listening = bool(ev.get("listening"))
-            return "listening"
         it = self.item(ev.get("id"))
         latest = bool(it) and it is self.items[-1]
         if it and kind == "answer_delta":
