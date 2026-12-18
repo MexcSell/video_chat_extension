@@ -2,16 +2,21 @@
 
 ServiceTest runs only when VCA_TEST_SERVICE names a service device to test against, signed in as admin with the
 password in VCA_TEST_PASSWORD, whose speech and model are fakes (it loads speech model small.en and points answers
-at VCA_TEST_LLM). It signs in, follows events, asks, inserts, and runs Start support with audio.
+at VCA_TEST_LLM). It signs in, follows events, asks, inserts, and runs Start support (no password) with audio.
 """
+import importlib.abc
+import importlib.machinery
 import json
 import os
 import queue
+import sys
 import tempfile
 import threading
 import time
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 os.environ.setdefault("VCA_HOME", tempfile.mkdtemp())  # Before voice_core: its settings and device ID go here.
 
@@ -104,6 +109,78 @@ class Settings(unittest.TestCase):
         self.assertGreater(qa_core.level((np.ones(1600) * 8000).astype("<i2").tobytes()), 0.5)
 
 
+class FakeSoundcard(importlib.abc.MetaPathFinder, importlib.abc.Loader):
+    """`import soundcard` as on Windows: its first import sets up COM on the importing thread itself, and fails with
+    "Error 0x100000001" (S_FALSE) when that thread has set it up already. Tracks com_ready per thread."""
+    def __init__(self):
+        self.com = threading.local()
+
+    def com_ready(self):
+        self.com.ready = True
+
+    def find_spec(self, name, path=None, target=None):
+        return importlib.machinery.ModuleSpec(name, self) if name == "soundcard" else None
+
+    def create_module(self, spec):
+        return None
+
+    def exec_module(self, module):
+        if getattr(self.com, "ready", False):
+            raise RuntimeError("Error 0x100000001")
+        speaker = SimpleNamespace(name="Speakers (Realtek)", player=lambda **_: Stream(play=lambda data: time.sleep(0.01)))
+        loopback = SimpleNamespace(name="Speakers (Realtek)", isloopback=True, recorder=lambda **_: Stream(
+            record=lambda numframes: (time.sleep(0.01), np.zeros((numframes, 1), np.float32))[1]))
+        module.all_speakers = lambda: [speaker]
+        module.default_speaker = lambda: speaker
+        module.all_microphones = lambda include_loopback=False: [loopback] if include_loopback else []
+
+    def __enter__(self):
+        sys.modules.pop("soundcard", None)
+        sys.meta_path.insert(0, self)
+        self.patch = patch.object(qa_core, "com_ready", self.com_ready)
+        self.patch.start()
+        return self
+
+    def __exit__(self, *exc):
+        self.patch.stop()
+        sys.meta_path.remove(self)
+        sys.modules.pop("soundcard", None)
+
+
+class Stream(SimpleNamespace):
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+
+class SpeakerSound(unittest.TestCase):
+    """The speakers' sound works although each thread sets up COM (it must, on Windows): soundcard is imported first."""
+    def in_thread(self, fn):
+        result = {}
+        thread = threading.Thread(target=lambda: result.update(value=fn()))
+        thread.start()
+        thread.join(5)
+        return result.get("value")
+
+    def test_speakers_are_listed(self):
+        with FakeSoundcard():
+            self.assertEqual(self.in_thread(qa_core.speaker_names), ["Speakers (Realtek)"])
+
+    def test_speakers_are_captured(self):
+        blocks, errors = queue.Queue(), []
+        with FakeSoundcard():
+            capture = qa_core.SpeakerCapture("", blocks.put, errors.append)
+            try:
+                block = blocks.get(timeout=5)
+            except queue.Empty:
+                block = None
+            capture.stop()
+        self.assertEqual(errors, [])
+        self.assertEqual(len(block), qa_core.BLOCK * 2)
+
+
 @unittest.skipUnless(os.getenv("VCA_TEST_SERVICE"), "set VCA_TEST_SERVICE to test against a service device")
 class ServiceTest(unittest.TestCase):
     def setUp(self):
@@ -133,9 +210,9 @@ class ServiceTest(unittest.TestCase):
                 return ev
         self.fail("no such event")
 
-    def support(self, password):
+    def support(self):
         result, done = {}, threading.Event()
-        support = qa_core.Support(self.client, password, lambda text: result.setdefault("waiting", text),
+        support = qa_core.Support(self.client, lambda text: result.setdefault("waiting", text),
                                   lambda case_id: (result.__setitem__("ready", case_id), done.set()),
                                   lambda error: (result.__setitem__("end", error), done.set()))
         self.assertTrue(done.wait(15))
@@ -157,17 +234,14 @@ class ServiceTest(unittest.TestCase):
         [block] = answer_blocks(self.conv.items[-1]["answer"])
         self.assertEqual((block["kind"], block["text"]), ("code", "x = a + b\nprint(x)"))
 
-        # Start support: a wrong password is refused with the service's reason.
-        support, result = self.support("wrong")
-        self.assertEqual(result.get("end"), "Incorrect password")
-
-        # Start support opens a new case, as the extension's does, and the window follows it.
-        support, result = self.support(self.password)
+        # Start support asks no password (the sign-in had it), and opens a new case, as the extension's does; the
+        # window follows it.
+        support, result = self.support()
         self.assertIsInstance(result.get("ready"), int)
         self.until(lambda ev: ev["type"] == "state" and ev["case_id"] == result["ready"])
         self.until(lambda ev: ev["type"] == "recording" and ev["listening"])
         # Only one call per account: a second Start support (the extension's, say) is refused.
-        second, refused = self.support(self.password)
+        second, refused = self.support()
         self.assertEqual(refused.get("end"), "Support is already running for this account")
         tone = (np.sin(np.arange(RATE := 16000) / RATE * 2 * np.pi * 220) * 0.3 * 32767).astype("<i2")
         silence = np.zeros(RATE, "<i2")

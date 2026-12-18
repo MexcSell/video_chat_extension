@@ -7,6 +7,7 @@ const stored = key => { try { return localStorage.getItem(key); } catch { return
 const panel = VCPanel.create({
   root: $("panel").attachShadow({mode: "open"}), mode: "embedded", theme: stored("vca.theme") || "dark",
   method: +stored("vca.method") || 2, spacing: stored("vca.spacing"), hideConversation: stored("vca.hideConversation") === "1",
+  rail: +stored("vca.rail") || null,
   textSize: (() => { try { return JSON.parse(stored("vca.textSize") || "null"); } catch { return null; } })(),
   onChange: p => {
     try {
@@ -14,6 +15,7 @@ const panel = VCPanel.create({
       if (p.method) localStorage.setItem("vca.method", p.method);
       if (p.textSize) localStorage.setItem("vca.textSize", JSON.stringify(p.textSize));
       if (p.spacing != null) localStorage.setItem("vca.spacing", p.spacing);
+      if (p.rail) localStorage.setItem("vca.rail", p.rail);
       if (p.hideConversation != null) localStorage.setItem("vca.hideConversation", p.hideConversation ? "1" : "0");
     } catch {}
   },
@@ -258,6 +260,12 @@ action("createOperator", "operatorMsg", async () => {
   message("operatorMsg", "Created " + name + ". Their build is downloading; send them the zip.");
   await refreshUsers(true);
 });
+// The Windows app, from the top bar. The browser sends this account's sign-in with it.
+$("downloadWindows").onclick = () => {
+  const link = document.createElement("a");
+  link.href = "/download/windows.zip"; link.download = "";
+  link.click();
+};
 // This account's own extension build, from the top bar: it signs in as this account. A new download revokes the
 // previous one. Always the signed-in account, never one an administrator is viewing (no ?as=).
 $("downloadMine").onclick = async () => {
@@ -525,6 +533,8 @@ $("learnForm").onsubmit = async e => {
   } catch (err) { message("learnMsg", err.message, true); }
   finally { $("learn").disabled = false; }
 };
+// Hide or Show conversation pressed in the Q&A window (Open window) of this browser: this page follows.
+window.addEventListener("storage", e => { if (e.key === "vca.hideConversation") panel.setHistoryHidden(e.newValue === "1"); });
 // F8 is Typing and F9 Generate Answer on this page too; Esc stops a run of Typing.
 document.addEventListener("keydown", e => {
   if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !me) return;
@@ -932,12 +942,13 @@ async function refreshUsers(force) {
   api("/api/models/llm").then(r => showLearnModels(r.models)).catch(() => showLearnModels([]));
   api("/api/downloads").then(d => {
     const size = n => n < 1e6 ? Math.max(1, Math.round(n / 1e3)) + " KB" : Math.round(n / 1e6) + " MB";
-    if (d.windows) {  // Sent to the administrator only. The Windows card is the only part of this reply used.
-      $("windows").hidden = false;
-      $("downloadWindows").textContent = "Windows · " + size(d.windows.bytes) + " ↓";
-      message("windowsMsg", d.windows.built
+    if (d.windows) {  // Download for Windows, in every account's top bar.
+      const how = d.windows.built
         ? "A standalone app. Unzip it on Windows and run VideoChatAssistant.exe. No Python needed."
-        : "Unzip it on Windows, run install.bat, then start.bat. Needs Python 3.10 to 3.13 from python.org.");
+        : "Unzip it on Windows, run install.bat, then start.bat. Needs Python 3.10 to 3.13 from python.org.";
+      $("downloadWindows").hidden = false;
+      $("downloadWindows").title = "The Windows app · " + size(d.windows.bytes) + ". " + how;
+      message("windowsMsg", "Every account downloads it with Download for Windows at the top of the page. " + how);
     }
   }).catch(() => {});
   $("changePassword").hidden = !!me.operator;   // An operator's password is set by the administrator.

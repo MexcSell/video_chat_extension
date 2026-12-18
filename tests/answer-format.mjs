@@ -85,7 +85,65 @@ try {
   assert.equal(await page.locator(".said").isVisible(), false);
   await page.getByRole("button", {name: "Back to the latest"}).click();
   assert.equal(await page.locator(".qtext").innerText(), "Retry?");
-  console.log("Passed desktop/mobile, streaming, restored answers, history, literal HTML, code block, hidden conversation, spacing and scroll bar checks.");
+
+  // A window (Open window, /panel; also the pop-out and the desktop window): Hide conversation, and a divider at the
+  // conversation's edge that is dragged to make it wider or narrower. Both choices go to onChange, to be remembered.
+  const windowPage = await browser.newPage({viewport: {width: 1200, height: 720}});   // On its own page, as in the window.
+  const open = async options => {
+    await windowPage.setContent('<div style="position:relative;width:1000px;height:500px"><div id="win"></div></div>');
+    await windowPage.addScriptTag({path: fileURLToPath(new URL("../extension/panel-ui.js", import.meta.url))});
+    await windowPage.evaluate(options => {
+      window.changes = [];
+      window.win = VCPanel.create({root: document.querySelector("#win").attachShadow({mode: "open"}), mode: "window",
+        opacity: 1, onChange: p => window.changes.push(p), ...options});
+    }, options);
+    await windowPage.evaluate(ev => window.win.handle({...ev, case_id: 1}), {type: "state", items: [old]});
+  };
+  const listWidth = () => windowPage.locator(".scroll").evaluate(e => e.getBoundingClientRect().width);
+  await open({});
+  const hide = windowPage.locator('.bar [data-a="conv"]');
+  assert.equal(await hide.innerText(), "Hide conversation");
+  assert.equal(await windowPage.locator(".scroll").isVisible(), true);
+  await hide.click();
+  assert.equal(await windowPage.locator(".scroll").isVisible(), false);
+  assert.equal(await hide.innerText(), "Show conversation");
+  assert.equal(await windowPage.locator(".split").isVisible(), false, "no divider while the conversation is hidden");
+  await hide.click();
+  assert.equal(await windowPage.locator(".scroll").isVisible(), true);
+  assert.deepEqual(await windowPage.evaluate(() => window.changes), [{hideConversation: true}, {hideConversation: false}]);
+
+  const divider = windowPage.locator(".split");
+  assert.equal(await divider.isVisible(), true, "a divider between the answer and the conversation");
+  const before = await listWidth(), at = await divider.boundingBox();
+  await windowPage.mouse.move(at.x + at.width / 2, at.y + at.height / 2);
+  await windowPage.mouse.down();
+  await windowPage.mouse.move(at.x + at.width / 2 - 200, at.y + at.height / 2, {steps: 5});
+  await windowPage.mouse.up();
+  const after = await listWidth();
+  assert.ok(Math.abs(after - before - 200) < 6, `dragged 200 px to the left, the list is 200 px wider: ${before} → ${after}`);
+  const rail = (await windowPage.evaluate(() => window.changes)).at(-1).rail;
+  assert.ok(Math.abs(rail - after / 10) < 1, "the width is told as a share of the window: " + rail);
+  assert.ok(await windowPage.locator(".m2").isVisible(), "dragging the divider does not move or hide the answer");
+
+  // Opened again with what was remembered (historyHidden is the older name of hideConversation).
+  await open({historyHidden: true, rail: 40});
+  assert.equal(await hide.innerText(), "Show conversation");
+  assert.equal(await windowPage.locator(".scroll").isVisible(), false);
+  await hide.click();
+  assert.ok(Math.abs(await listWidth() - 400) < 3, "the remembered width");
+
+  // The website's window always has the question and answer layout: a List remembered from before is not used, and
+  // Settings has no Layout. Its settings keep the rest.
+  await open({layoutChoice: false, method: 1});
+  assert.ok(await windowPage.evaluate(() => window.win.el.classList.contains("method2")), "the website's layout");
+  assert.equal(await windowPage.locator(".scroll").isVisible(), true);
+  await windowPage.evaluate(() => window.win.setMethod(1));
+  assert.ok(await windowPage.evaluate(() => window.win.el.classList.contains("method2")), "and it stays so");
+  await windowPage.locator('.bar [data-a="settings"]').click();
+  assert.equal(await windowPage.locator(".settings .layout").isVisible(), false, "no Layout choice");
+  assert.equal(await windowPage.locator(".settings .theme").isVisible(), true, "Theme is still there");
+  console.log("Passed desktop/mobile, streaming, restored answers, history, literal HTML, code block, hidden conversation, " +
+    "spacing, scroll bar and window (Hide conversation, divider, fixed layout) checks.");
 } finally {
   await browser.close();
 }

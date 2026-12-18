@@ -449,6 +449,9 @@ async function main() {
   assert.equal(await consolePage.locator("#profileCard, #profile, #extension").count(), 0, "no profile card and no Chrome extension card");
   assert.ok(await consolePage.isVisible("header #downloadMine"), "Download my extension sits in the top bar");
   assert.equal(await consolePage.evaluate(() => document.querySelector("#downloadMine").nextElementSibling.id), "who", "left of the name");
+  await consolePage.waitForSelector("header #downloadWindows", { state: "visible" });
+  assert.equal(await consolePage.evaluate(() => document.querySelector("#downloadWindows").nextElementSibling.id), "downloadMine",
+    "Download for Windows sits left of Download my extension");
   await consolePage.waitForFunction(() => [...document.querySelectorAll("#users input.devname")].some((i) => i.value === "luca"));
   const rowFor = async (name) => {
     const index = await consolePage.evaluate((n) => [...document.querySelectorAll("#users tr")].findIndex((r) => r.querySelector("input.devname")?.value === n), name);
@@ -493,9 +496,8 @@ async function main() {
   await consolePage.waitForFunction(() => document.querySelector("#audioEvery").value !== "");
   assert.ok(await consolePage.isVisible("#models"), "the Models card is shown to the administrator");
   assert.equal(await consolePage.inputValue("#audioEvery"), "0");
-  // So do the Windows app's download and its translation and voice models.
-  await consolePage.waitForFunction(() => /KB/.test(document.querySelector("#downloadWindows")?.textContent || ""));
-  assert.match(await consolePage.textContent("#downloadWindows"), /^Windows · \d+ KB ↓$/);
+  // So do the Windows app's translation and voice models. Its download is in the top bar, for every account.
+  assert.match(await consolePage.getAttribute("#downloadWindows", "title"), /^The Windows app · \d+ KB\. /);
   assert.ok(await consolePage.isVisible("#voiceModels"), "the Windows app's models are shown to the administrator");
   const [windows] = await Promise.all([consolePage.waitForEvent("download"), consolePage.click("#downloadWindows")]);
   assert.equal(windows.suggestedFilename(), "video-chat-windows.zip");
@@ -666,6 +668,12 @@ async function main() {
   await websitePage.waitForFunction(() => /Waiting for the administrator/.test(document.querySelector("#authMsg").textContent), null, { timeout: 20000 });
   await answerAsk(ids.Alex, true, "website");
   await websitePage.waitForSelector("#downloadMine", { state: "visible", timeout: 20000 });
+  await websitePage.waitForSelector("#downloadWindows", { state: "visible" });
+  assert.equal(await websitePage.evaluate(() => document.querySelector("#downloadWindows").nextElementSibling.id), "downloadMine",
+    "a website account has Download for Windows too, left of Download my extension");
+  const [alexWindows] = await Promise.all([websitePage.waitForEvent("download"), websitePage.click("#downloadWindows")]);
+  assert.equal(alexWindows.suggestedFilename(), "video-chat-windows.zip");
+  assert.ok(await websitePage.isHidden("#windows"), "the Windows app card (models, typing speed) stays the administrator's");
   assert.ok(await websitePage.isHidden("#service"), "a website account does not see the Operators card");
   assert.deepEqual(await pages(websitePage), { tabs: [], open: "home" }, "a website account has Home only, with no page tabs");
   assert.ok(await websitePage.isVisible("#changePassword"), "a website account can change its own password next to its name");

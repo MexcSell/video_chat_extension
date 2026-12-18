@@ -18,11 +18,12 @@ new QWebChannel(qt.webChannelTransport, channel => {
     panel = VCPanel.create({
       root: document.querySelector("#panel").attachShadow({ mode: "open" }),
       mode: "window", transparentWindow: true,
-      opacity: settings.opacity ?? 0.85, split: settings.windowSplit, theme: settings.theme,
+      opacity: settings.opacity ?? 0.85, split: settings.windowSplit, rail: settings.windowRail, theme: settings.theme,
       method: settings.method ?? 2, textSize: settings.textSize,
       spacing: settings.spacing, hideConversation: settings.hideConversation,
-      onChange: ({ split, ...changed }) => {
+      onChange: ({ split, rail, ...changed }) => {
         if (split != null) changed.windowSplit = split;
+        if (rail != null) changed.windowRail = rail;
         send({ type: "change", settings: changed });
       },
       onType: text => command(text == null ? { type: "type-stop" } : { type: "type", text }),
@@ -65,6 +66,7 @@ new QWebChannel(qt.webChannelTransport, channel => {
         if ("method" in settings) panel.setMethod(settings.method ?? 2);
         if ("textSize" in settings) panel.setTextSize(settings.textSize);
         if ("windowSplit" in settings) panel.setSplit(settings.windowSplit);
+        if ("windowRail" in settings) panel.setRail(settings.windowRail);
         if ("spacing" in settings) panel.setSpacing(settings.spacing);
         if ("hideConversation" in settings) panel.setHistoryHidden(!!settings.hideConversation);
         break;

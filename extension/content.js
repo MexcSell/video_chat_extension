@@ -13,7 +13,7 @@
 
   async function show() {
     if (host) return;
-    const s = await store.get(["opacity", "windowOpacity", "overlayRect", "overlaySplit", "theme", "method", "textSize", "spacing", "hideConversation"]);
+    const s = await store.get(["opacity", "windowOpacity", "overlayRect", "overlaySplit", "overlayRail", "theme", "method", "textSize", "spacing", "hideConversation"]);
     host = document.createElement("div");
     host.style.cssText = "all:initial;position:fixed;z-index:2147483647;top:0;left:0;width:0;height:0";
     document.documentElement.appendChild(host);
@@ -21,9 +21,9 @@
     const root = host.attachShadow({ mode: "closed" });
     panel = VCPanel.create({
       root, mode: "overlay",
-      opacity: s.opacity ?? s.windowOpacity ?? 0.85, rect: s.overlayRect, split: s.overlaySplit, theme: s.theme, method: s.method ?? 2, textSize: s.textSize,
+      opacity: s.opacity ?? s.windowOpacity ?? 0.85, rect: s.overlayRect, split: s.overlaySplit, rail: s.overlayRail, theme: s.theme, method: s.method ?? 2, textSize: s.textSize,
       spacing: s.spacing, hideConversation: s.hideConversation,
-      onChange: (p) => store.set({ ...(p.rect && { overlayRect: p.rect }), ...(p.split && { overlaySplit: p.split }),
+      onChange: (p) => store.set({ ...(p.rect && { overlayRect: p.rect }), ...(p.split && { overlaySplit: p.split }), ...(p.rail && { overlayRail: p.rail }),
         ...(p.theme && { theme: p.theme }), ...(p.method && { method: p.method }), ...(p.textSize && { textSize: p.textSize }), ...(p.opacity != null && { opacity: p.opacity }),
         ...(p.spacing != null && { spacing: p.spacing }), ...(p.hideConversation != null && { hideConversation: p.hideConversation }) }),
       onClose: hide,

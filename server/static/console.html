@@ -5,7 +5,7 @@
 <body>
 <header><div class="wrap mast"><h1><img class="mark" src="/favicon.ico" alt=""> Video Chat Assistant</h1>
 <nav id="pages" class="pages" aria-label="Pages" hidden><a href="#home" data-page="home">Home</a><a href="#models" data-page="models">Models</a><a href="#accounts" data-page="accounts">Accounts<span id="waiting" class="badge" hidden></span></a></nav>
-<div class="identity" id="identity" hidden><span id="connection" class="status">Connecting</span><button id="downloadMine" hidden title="Each download is a new build for this account. Builds you downloaded before keep working.">Download my extension</button><b id="who"></b><button id="changePassword" title="Change the password you sign in with">Change password</button><button id="logout">Sign out</button></div></div></header>
+<div class="identity" id="identity" hidden><span id="connection" class="status">Connecting</span><button id="downloadWindows" hidden title="The Windows app: voice translation, and Questions &amp; answers for meeting apps on the desktop">Download for Windows</button><button id="downloadMine" hidden title="Each download is a new build for this account. Builds you downloaded before keep working.">Download my extension</button><b id="who"></b><button id="changePassword" title="Change the password you sign in with">Change password</button><button id="logout">Sign out</button></div></div></header>
 <main class="wrap">
 <section id="auth" class="card auth" hidden><h2 id="authTitle">Sign in</h2>
 <form id="authForm"><label>Username<input id="username" required maxlength="64" autocomplete="username"></label>
@@ -44,8 +44,7 @@ accept="image/*,video/*,audio/*,.pdf,.doc,.docx,.pptx,.xlsx,.odt,.odp,.ods,.txt,
 <div id="gptLogin" hidden>In the <a href="https://auth.openai.com/codex/device" target="_blank" rel="noopener noreferrer">ChatGPT device sign-in</a> tab, sign in and enter <strong id="gptCode"></strong>. Its token then answers for approved accounts. Until you finish, the token in use stays.</div>
 <small id="gptStatus" role="status"></small></section>
 <section id="windows" class="card" hidden><h3>Windows app</h3><p>Turns your speech into English, then types it into the box you are in or speaks it with an English voice. Any approved account can sign in to it.</p>
-<a class="button" id="downloadWindows" href="/download/windows.zip" download>Windows ↓</a>
-<small id="windowsMsg">Unzip it on Windows, run <b>install.bat</b>, then <b>start.bat</b>. Needs Python 3.10 to 3.13 from python.org.</small>
+<small id="windowsMsg">Every account downloads it with <b>Download for Windows</b> at the top of the page. Unzip it on Windows, run <b>install.bat</b>, then <b>start.bat</b>. Needs Python 3.10 to 3.13 from python.org.</small>
 <div id="voiceModels" hidden><hr><h4>On the service device</h4><p>Used when the Windows app processes on the service device.</p>
 <label>Speech → English text<select id="translate"></select></label>
 <div class="actions"><button id="loadTranslate">Load model</button><button id="unloadTranslate">Unload</button></div><small id="translateStatus"></small>

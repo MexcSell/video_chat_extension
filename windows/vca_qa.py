@@ -1182,50 +1182,15 @@ class App:
             return self.message("Support is already running for this account, in the browser extension. "
                                 "Stop it there first.", True)
         self.show()
-        password = self.ask_password()
-        if not password:
-            return
-        self.message("Checking…")
+        self.message("Starting…")
         self.audio_level = 0.0
         this = {}  # The callbacks name their own run, so a late one never touches the next Start support.
         this["support"] = self.support = core.Support(
-            self.client, password, on_waiting=lambda text: self.post(self.support_waiting, this, text),
+            self.client, on_waiting=lambda text: self.post(self.support_waiting, this, text),
             on_ready=lambda case_id: self.post(self.support_ready, this),
             on_end=lambda error: self.post(self.support_ended, this, error))
         self.tray.live(True)
         self.status()
-
-    def ask_password(self):
-        """The account password, asked at every Start support as the extension asks. Never kept."""
-        dialog = tk.Toplevel(self.root)
-        dialog.title("Start support")
-        dialog.transient(self.root)
-        dialog.attributes("-topmost", True)
-        dialog.resizable(False, False)
-        dialog.configure(bg=self.theme["bg"], padx=18, pady=14)
-        tk.Label(dialog, text="Your password", font=self.fonts["bold"], bg=self.theme["bg"], fg=self.theme["ink"]).pack(anchor="w")
-        value = tk.StringVar()
-        entry = tk.Entry(dialog, textvariable=value, show="•", width=34, relief="flat", font=self.fonts["ui"],
-                         bg=self.theme["entry"], fg=self.theme["ink"], insertbackground=self.theme["ink"])
-        entry.pack(fill="x", pady=(6, 10), ipady=3)
-        tk.Label(dialog, text="Start support sends what this computer's speakers play to the service device.",
-                 font=self.fonts["ui"], bg=self.theme["bg"], fg=self.theme["muted"], wraplength=300, justify="left").pack(anchor="w")
-        result = {"password": ""}
-
-        def go(_=None):
-            result["password"] = value.get()
-            value.set("")
-            dialog.destroy()
-        row = tk.Frame(dialog, bg=self.theme["bg"])
-        row.pack(fill="x", pady=(12, 0))
-        self.button(row, "Start", go).pack(side="right")
-        self.button(row, "Cancel", dialog.destroy).pack(side="right", padx=6)
-        entry.bind("<Return>", go)
-        dialog.bind("<Escape>", lambda _: dialog.destroy())
-        entry.focus_force()
-        dialog.grab_set()
-        self.root.wait_window(dialog)
-        return result["password"]
 
     def support_waiting(self, this, text):
         if self.support is this["support"]:

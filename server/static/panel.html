@@ -10,14 +10,17 @@ const request = async (url, method, data) => {
 const panel = VCPanel.create({
   root: host.attachShadow({mode: "open"}), mode: "window", theme: localStorage.theme,
   opacity: localStorage.opacity ?? 1,   // 1 solid, 0 completely transparent.
-  method: +localStorage.method || 2,
+  // Laid out as the website's Questions & answers: the question and its answer, with no Layout to choose here.
+  layoutChoice: false,
   textSize: (() => { try { return JSON.parse(localStorage.textSize || "null"); } catch { return null; } })(),
   split: +localStorage.split || 50,
   spacing: localStorage.spacing, hideConversation: localStorage.getItem("vca.hideConversation") === "1",
+  // The conversation's width (dragging the divider) is this window's own.
+  rail: +localStorage.rail || null,
   onChange: p => {
     if (p.split) localStorage.split = p.split;
+    if (p.rail) localStorage.rail = p.rail;
     if (p.theme) localStorage.theme = p.theme;
-    if (p.method) localStorage.method = p.method;
     if (p.textSize) localStorage.textSize = JSON.stringify(p.textSize);
     if (p.opacity != null) localStorage.opacity = p.opacity;
     if (p.spacing != null) localStorage.spacing = p.spacing;
@@ -38,6 +41,8 @@ const panel = VCPanel.create({
   onSentences: sentences => request("/api/sentences", "PUT", {sentences}),
   beginMove: async () => { let x = 0, y = 0; return (dx, dy) => { window.moveBy(dx-x,dy-y); x=dx; y=dy; }; },
 });
+// Hide or Show conversation pressed on the website's page while this window is open.
+window.addEventListener("storage", e => { if (e.key === "vca.hideConversation") panel.setHistoryHidden(e.newValue === "1"); });
 function connect() {
   const ws = new WebSocket(location.origin.replace(/^http/, "ws") + "/ws/events");
   ws.onmessage = e => panel.handle(JSON.parse(e.data));

@@ -2,15 +2,15 @@
 (async () => {
   const { os } = await chrome.runtime.getPlatformInfo();
   document.getElementById("install").textContent = (os === "win" ? "py -3" : "python3") + " install.py " + chrome.runtime.id;
-  const s = await chrome.storage.local.get(["opacity", "windowOpacity", "windowSplit", "theme", "method", "textSize", "spacing", "hideConversation"]);
+  const s = await chrome.storage.local.get(["opacity", "windowOpacity", "windowSplit", "windowRail", "theme", "method", "textSize", "spacing", "hideConversation"]);
   const toBg = (msg) => chrome.runtime.sendMessage({ to: "bg", ...msg });
   const host = document.createElement("div");
   document.body.appendChild(host);
   const panel = VCPanel.create({
     root: host.attachShadow({ mode: "open" }), mode: "window",
-    opacity: s.opacity ?? s.windowOpacity ?? 0.85, split: s.windowSplit, theme: s.theme, method: s.method ?? 2, textSize: s.textSize,
+    opacity: s.opacity ?? s.windowOpacity ?? 0.85, split: s.windowSplit, rail: s.windowRail, theme: s.theme, method: s.method ?? 2, textSize: s.textSize,
     spacing: s.spacing, hideConversation: s.hideConversation,
-    onChange: (p) => chrome.storage.local.set({ ...(p.split && { windowSplit: p.split }), ...(p.theme && { theme: p.theme }),
+    onChange: (p) => chrome.storage.local.set({ ...(p.split && { windowSplit: p.split }), ...(p.rail && { windowRail: p.rail }), ...(p.theme && { theme: p.theme }),
       ...(p.method && { method: p.method }), ...(p.textSize && { textSize: p.textSize }), ...(p.opacity != null && { opacity: p.opacity }),
       ...(p.spacing != null && { spacing: p.spacing }), ...(p.hideConversation != null && { hideConversation: p.hideConversation }) }),
     // Types into the last text box used on a page, in the browser window behind this one.
@@ -34,6 +34,7 @@
   chrome.storage.onChanged.addListener((c) => {
     if (c.opacity) panel.setOpacity(c.opacity.newValue ?? 0.85);
     if (c.windowSplit) panel.setSplit(c.windowSplit.newValue);
+    if (c.windowRail) panel.setRail(c.windowRail.newValue);
     if (c.theme) panel.setTheme(c.theme.newValue);
     if (c.method) panel.setMethod(c.method.newValue ?? 2);
     if (c.textSize) panel.setTextSize(c.textSize.newValue);

@@ -7,7 +7,9 @@
  *
  * Optional: theme ("dark" | "light"), method (2: the question and its answer with the conversation beside them; 1: a
  * list, side by side), textSize ({1: px, 2: px}, the text of each layout), spacing (px between what is being said, the
- * question, the answer and the conversation's entries), hideConversation, and what the buttons do: onAsk(text,
+ * question, the answer and the conversation's entries), hideConversation (historyHidden is the same), rail (the
+ * conversation's width, % of the panel; the divider beside it sets it), layoutChoice: false (always the question and
+ * answer layout, with no Layout in Settings), and what the buttons do: onAsk(text,
  * case_id), onType(text) types the box's text like a person (F8; null stops), onInsert(text, case_id), onGenerate(case_id)
  * (F9), onNew(), onClear(case_id), onSentences(n), onDraft(text) hears the box as it is typed. A button whose callback is
  * missing is not shown. onChange(patch) hears the settings changed in the panel. In "window" mode the panel listens for
@@ -113,7 +115,10 @@
 .panel.history-hidden .body{grid-template-columns:minmax(0,1fr)}
 .panel.history-hidden .scroll{display:none}
 /* Layout "List" (method 1): every question and its answer side by side, in the text size of that layout. */
-.split{display:none}
+.split{display:none;position:absolute;top:0;bottom:0;width:11px;margin-left:-5px;cursor:col-resize;z-index:2}
+/* Question and answer: the divider at the conversation's edge sets its width, as the Windows program's sash. */
+.panel.method2:not(.history-hidden) .split{display:block;left:calc(100% - var(--rail))}
+.panel.method2 .split::after{left:2px;width:5px;background:transparent}
 .panel.method1 .body{display:block}
 .panel.method1 .m2{display:none}
 .panel.method1 .scroll,.panel.method1.history-hidden .scroll{display:block;position:absolute;inset:0;padding:0;border:0;font-size:var(--fs1,15px)}
@@ -122,9 +127,10 @@
 .panel.method1 .row .q,.panel.method1 .row .a{margin:0;padding:calc(var(--gap) / 2 + 2px) 12px;border-radius:0;cursor:inherit;text-decoration:none}
 .panel.method1 .row.partial{display:grid}
 .panel.method1 .row.partial .q{font-style:italic;color:var(--muted)}
-.panel.method1 .split{display:block;position:absolute;top:0;bottom:0;left:var(--split);width:11px;margin-left:-5px;cursor:col-resize;z-index:2}
+.panel.method1 .split{display:block;left:var(--split)}
 .split::after{content:"";position:absolute;left:5px;top:0;bottom:0;width:1px;background:var(--edge)}
 .split:hover::after{background:var(--on);width:2px;left:4px}
+.panel.method2 .split:hover::after{background:var(--on);width:5px;left:2px}
 /* A message, and the question box with its buttons. */
 .msg{flex:none;display:block;padding:3px 10px;background:var(--rail-bg);color:var(--muted);overflow-wrap:anywhere}
 .msg:empty{display:none}
@@ -176,6 +182,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
   .panel.method2 .m2,.panel.method2 .scroll{position:absolute;inset:0;border:0}
   .panel.method2 .scroll,.panel.method2.history-open .m2{display:none}
   .panel.method2.history-open .scroll{display:block}
+  .panel.method2:not(.history-hidden) .split{display:none}
   .panel.method2 .bar .history-toggle{display:block}
   .panel.method2.history-hidden .bar .history-toggle{display:none}
   .bar .state{font-size:12px}
@@ -297,8 +304,8 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
         ${o.onSentences ? `<label title="How many sentences an answer has. It applies to your account, in every window.">Answer length
           <select class="sentences" aria-label="Sentences in an answer">${Array.from({ length: MAX_SENTENCES }, (_, i) =>
             `<option value="${i + 1}">${i + 1} sentence${i ? "s" : ""}</option>`).join("")}</select></label>` : ""}
-        <label title="How the questions and answers are laid out.">Layout <select class="layout" aria-label="Layout">
-          <option value="2">Question and answer</option><option value="1">List, side by side</option></select></label>
+        ${o.layoutChoice === false ? "" : `<label title="How the questions and answers are laid out.">Layout <select class="layout" aria-label="Layout">
+          <option value="2">Question and answer</option><option value="1">List, side by side</option></select></label>`}
         ${mode === "window" && !o.transparentWindow ? "<small>Chrome draws this window on a solid background.</small>" : ""}
       </div>
       <div class="body">
@@ -508,6 +515,14 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       split = clamp(Number.isFinite(value) ? value : 50, 12, 88);
       el.style.setProperty("--split", split + "%");
     }
+    // The conversation's width, as a % of the panel. Until it is set, the layout's own width.
+    let rail = null;
+    function setRail(value) {
+      value = Number(value);
+      if (!Number.isFinite(value) || value <= 0) return;
+      rail = Math.round(clamp(value, 15, 65) * 10) / 10;
+      el.style.setProperty("--rail", rail + "%");
+    }
 
     // ---- the row under the bar, and Settings ----
     const tone = $(".look.tone"), settings = $(".look.settings");
@@ -557,7 +572,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     }
     spaceRange.addEventListener("input", () => { setSpacing(+spaceRange.value); emit({ spacing }); });
     const layoutPick = $(".settings .layout");
-    layoutPick.addEventListener("change", () => { setMethod(+layoutPick.value); emit({ method }); });
+    layoutPick?.addEventListener("change", () => { setMethod(+layoutPick.value); emit({ method }); });
 
     // ---- the question in view and its answer; the conversation ----
     const m2 = $(".m2"), label = m2.querySelector(".head .label"), back = m2.querySelector(".latest");
@@ -582,10 +597,10 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     let method = 2;
     const said = () => [draft, partial].filter(Boolean).join(" ");
     function setMethod(m) {
-      method = +m === 1 ? 1 : 2;
+      method = o.layoutChoice !== false && +m === 1 ? 1 : 2;
       el.classList.toggle("method1", method === 1);
       el.classList.toggle("method2", method === 2);
-      layoutPick.value = String(method);
+      if (layoutPick) layoutPick.value = String(method);
       if (method === 1) scroll.scrollTop = scroll.scrollHeight;
       setTextSize(textSize);
       render2();
@@ -660,7 +675,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     });
 
     applyRect(); setSplit(o.split); setOpacity(o.opacity == null ? 0.85 : o.opacity); setTheme(o.theme);
-    setTextSize(o.textSize); setSpacing(o.spacing); showSentences(3); setHistoryHidden(!!o.hideConversation);
+    setTextSize(o.textSize); setSpacing(o.spacing); showSentences(3); setHistoryHidden(!!(o.hideConversation ?? o.historyHidden)); setRail(o.rail);
     setMethod(o.method ?? 2); showState(); grow();
     if (mode === "overlay") window.addEventListener("resize", applyRect);
     // A small panel keeps its room for the answer: Transparency, Text size and Spacing move under Settings.
@@ -868,7 +883,7 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
       h.addEventListener("pointercancel", end);
     });
 
-    // ---- splitter between questions and answers (the List layout) ----
+    // ---- the divider: between questions and answers in the List layout; at the conversation's edge in the other ----
     const sp = $(".split");
     let sd = null;
     sp.addEventListener("pointerdown", (e) => {
@@ -878,14 +893,15 @@ pre.answer-code code{font:inherit;background:none;border:0;padding:0;white-space
     });
     sp.addEventListener("pointermove", (e) => {
       if (!sd) return;
-      setSplit(((e.clientX - sd.left) / sd.width) * 100);
+      const at = ((e.clientX - sd.left) / sd.width) * 100;
+      if (method === 2) setRail(100 - at); else setSplit(at);
     });
-    const endSplit = () => { if (sd) emit({ split }); sd = null; };
+    const endSplit = () => { if (sd) emit(method === 2 ? { rail } : { split }); sd = null; };
     sp.addEventListener("pointerup", endSplit);
     sp.addEventListener("pointercancel", endSplit);
 
     return {
-      handle, setOpacity, setTheme, setMethod, setTextSize, setSpacing, setSplit, setHistoryHidden,
+      handle, setOpacity, setTheme, setMethod, setTextSize, setSpacing, setSplit, setRail, setHistoryHidden,
       setConnection(ok) { connected = !!ok; showState(); },
       generate: runGenerate, typeNow, status, el,
       stopTyping() { if (typing) o.onType(null); },

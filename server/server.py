@@ -30,7 +30,7 @@ import learning
 ROOT = Path(__file__).resolve().parent
 EXT_DIR, STATIC = ROOT.parent / "extension", ROOT / "static"
 WINDOW_HELPER_DIR = ROOT.parent / "window-helper"
-WINDOWS_DIR = ROOT.parent / "windows"  # The Windows app. Only the administrator can download it.
+WINDOWS_DIR = ROOT.parent / "windows"  # The Windows app. Every signed-in account can download it.
 
 
 def load_env(path):
@@ -789,8 +789,8 @@ def session(request, user, client, build=None, device=None):
     extension build (builds.id) that signed in, whose revocation ends the session; device is the approved
     device it comes from, whose removal ends it."""
     token = secrets.token_urlsafe(32)
-    request.app[APP].store.write("INSERT INTO sessions(digest,owner,expires,build,device) VALUES (?,?,?,?,?)",
-                                 (digest(token), user["id"], time.time() + SESSION_LIFE, build or 0, device))
+    request.app[APP].store.write("INSERT INTO sessions(digest,owner,expires,build,device,client) VALUES (?,?,?,?,?,?)",
+                                 (digest(token), user["id"], time.time() + SESSION_LIFE, build or 0, device, client))
     result = {"user": public_user(user)}
     if client in ("extension", "desktop"):  # The Windows app signs in as "desktop".
         return web.json_response(dict(result, token=token))
@@ -1861,7 +1861,7 @@ async def ws_text(request):
     app, uid = request.app[APP], request[USER]["id"]
     ws = socket(request)
     await ws.prepare(request)
-    if not await confirm_password(app, ws, request[USER]):
+    if not await confirm_password(app, ws, request):
         return ws
     if not app.session_alive(request[SESSION]):
         await ws.close(code=1008)
@@ -1952,10 +1952,14 @@ async def support_allowed(app, ws, user):
     return False
 
 
-async def confirm_password(app, ws, user):
+async def confirm_password(app, ws, request):
     """Start support asks for the account's own password, every time: it is the first message on a capture
     socket and is checked like a sign-in. Nothing else is accepted, and nothing is recorded, before it. Returns
-    False after closing the socket with the reason."""
+    False after closing the socket with the reason.
+
+    The Windows program is the exception: its session only ever comes from a sign-in with the password (it has
+    no build token), so its first message is {"type": "confirm"} alone. Admin approval still applies to it."""
+    user = request[USER]
     async def refuse(reason):
         await ws.close(code=1008, message=reason.encode())
         return False
@@ -1964,15 +1968,20 @@ async def confirm_password(app, ws, user):
         data = json.loads(msg.data) if msg.type == aiohttp.WSMsgType.TEXT else {}
     except (asyncio.TimeoutError, ValueError):
         data = {}
-    if not isinstance(data, dict) or data.get("type") != "confirm" or not isinstance(data.get("password"), str):
+    # owner: an administrator's "View as" another account (?as=) still confirms with a password, as before.
+    desktop = app.store.one("SELECT 1 FROM sessions WHERE digest=? AND client='desktop' AND owner=?",
+                            (request[SESSION], user["id"]))
+    if not isinstance(data, dict) or data.get("type") != "confirm" or \
+            not (desktop or isinstance(data.get("password"), str)):
         return await refuse("Confirm your password to start support")
-    if not user["verifier"]:
-        return await refuse("Ask your administrator to set your password")
-    right = await guarded_match(app, user, data["password"])
-    if right is None:
-        return await refuse(TOO_MANY)
-    if not right:
-        return await refuse("Incorrect password")
+    if not desktop:
+        if not user["verifier"]:
+            return await refuse("Ask your administrator to set your password")
+        right = await guarded_match(app, user, data["password"])
+        if right is None:
+            return await refuse(TOO_MANY)
+        if not right:
+            return await refuse("Incorrect password")
     setting = app.store.one("SELECT support_approval FROM users WHERE id=?", (user["id"],))
     if setting and setting["support_approval"] and not user["admin"] and not await support_allowed(app, ws, user):
         return False
@@ -1985,7 +1994,7 @@ async def ws_audio(request):
     ws = socket(request)
     # Report capture errors after upgrade so Chrome can display the reason.
     await ws.prepare(request)
-    if not await confirm_password(app, ws, request[USER]):
+    if not await confirm_password(app, ws, request):
         return ws
     async with app.model_changes[uid], app.speech_change:
         user = app.store.one("SELECT * FROM users WHERE id=?", (uid,))
@@ -2118,17 +2127,13 @@ def windows_archive(server_url):
 
 
 async def downloads(request):
-    """Describe the downloads for the console's buttons. Only the administrator sees the Windows app."""
-    result = {}
-    if request[USER]["admin"]:
-        base, files = windows_payload()
-        result["windows"] = {"bytes": sum(p.stat().st_size for p in files), "built": base == WINDOWS_BUILT}
-    return web.json_response(result)
+    """Describe the downloads for the console's buttons: the Windows app, in every account's top bar."""
+    base, files = windows_payload()
+    return web.json_response({"windows": {"bytes": sum(p.stat().st_size for p in files), "built": base == WINDOWS_BUILT}})
 
 
 async def download_windows(request):
-    if not request[USER]["admin"]:
-        fail(403, "Administrator access required")
+    """The Windows app, for any signed-in account. The zip holds only the app and this service's address."""
     archive, size = await asyncio.to_thread(windows_archive, site(request))
     with archive:
         return web.Response(body=archive.read(), headers={

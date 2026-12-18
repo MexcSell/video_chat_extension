@@ -130,6 +130,10 @@ class Store:
         # sessions older than the device list.
         if "device" not in session_columns:
             self.db.execute("ALTER TABLE sessions ADD COLUMN device INTEGER")
+        # client: the program that signed in ("extension", "desktop" for the Windows program, "website"); '' for
+        # sessions older than this column.
+        if "client" not in session_columns:
+            self.db.execute("ALTER TABLE sessions ADD COLUMN client TEXT NOT NULL DEFAULT ''")
         # The computers each account may sign in from. Only a digest of the device ID is kept; never an address.
         self.db.execute("""CREATE TABLE IF NOT EXISTS devices (
             id INTEGER PRIMARY KEY, owner INTEGER NOT NULL REFERENCES users(id), digest TEXT NOT NULL,

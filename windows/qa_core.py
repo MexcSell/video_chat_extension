@@ -5,7 +5,7 @@ call audio that the computer's speakers play to the service device while support
 The service device is used as it is, exactly as the extension uses it:
     POST /api/login (client "desktop")   the session token, after the administrator allows a new computer if asked
     GET  /ws/events                      every question, answer and setting as it happens
-    GET  /ws/audio                       Start support: the account password first, then 16 kHz mono 16-bit audio
+    GET  /ws/audio                       Start support: {"type": "confirm"} first, then 16 kHz mono 16-bit audio
     POST /api/ask, /api/generate, /api/insert, PUT /api/mode, /api/sentences, DELETE /api/cases/{id}
 
 Nothing here needs Windows or a display, so it is tested on any system. vca_qa.py is the window.
@@ -288,13 +288,18 @@ class EventStream:
             self.stopped.wait(RECONNECT)
 
 
+OLD_SIGN_IN = ("The service device asked for a password. Sign out and sign in again once; if it still asks, the "
+               "service device needs restarting with the latest version.")
+
+
 class Support:
     """Start support: the call audio goes to the service device, which turns it into questions and answers.
 
-    The account password is the socket's first message, as the extension sends it; it is not kept. Then
+    No password: the program's session comes from a sign-in with the password, so the service device does not ask
+    again (the extension's Start support does). The socket's first message is {"type": "confirm"} alone. Then
     on_waiting(message) while the administrator is asked (the account's Admin approval setting),
     on_ready(case_id) once audio is taken, and on_end(error) once, with "" after Stop support."""
-    def __init__(self, client, password, on_waiting, on_ready, on_end, case_id=None):
+    def __init__(self, client, on_waiting, on_ready, on_end, case_id=None):
         self.client, self.on_waiting, self.on_ready, self.on_end = client, on_waiting, on_ready, on_end
         self.outbox = queue.Queue()
         self.ready = threading.Event()
@@ -303,7 +308,7 @@ class Support:
         self.dropped = 0
         self.ws = None
         path = "/ws/audio" + (f"?case_id={case_id}" if case_id is not None else "")
-        threading.Thread(target=self.run, args=(path, password), daemon=True).start()
+        threading.Thread(target=self.run, args=(path,), daemon=True).start()
 
     def send(self, pcm):
         """One block of 16-bit PCM. Only queued: the socket's own thread sends it."""
@@ -334,7 +339,7 @@ class Support:
             self.ended.set()
             self.on_end(error)
 
-    def run(self, path, password):
+    def run(self, path):
         try:
             self.ws = connect(self.client, path)
         except Exception as err:
@@ -344,8 +349,7 @@ class Support:
         error = ""
         try:
             with self.ws:
-                self.ws.send(json.dumps({"type": "confirm", "password": password}))
-                password = None
+                self.ws.send(json.dumps({"type": "confirm"}))
                 while not self.ready.is_set():
                     if self.stopping.is_set():
                         return
@@ -390,10 +394,11 @@ class Support:
 
     @staticmethod
     def close_reason(err):
-        """The reason the service device gave when it closed the socket, such as "Incorrect password"."""
+        """The reason the service device gave when it closed the socket, such as "Support is already running"."""
         for frame in (getattr(err, "rcvd", None), getattr(err, "sent", None)):
             if frame is not None and getattr(frame, "reason", ""):
-                return frame.reason
+                # A session from before the service device knew the Windows program by its sign-in still asks.
+                return OLD_SIGN_IN if frame.reason == "Confirm your password to start support" else frame.reason
         return ""
 
 
@@ -413,8 +418,7 @@ def level(pcm):
 def speaker_names():
     """The speakers this computer has, for "Call audio from"."""
     try:
-        com_ready()  # Asked on a new thread each time.
-        import soundcard
+        soundcard = soundcard_ready()  # Asked on a new thread each time.
         return [s.name for s in soundcard.all_speakers()]
     except Exception:
         return []
@@ -425,6 +429,14 @@ def com_ready():
     if os.name == "nt":
         import ctypes
         ctypes.windll.ole32.CoInitializeEx(None, 0)  # An error for a thread already set up is harmless.
+
+
+def soundcard_ready():
+    """The soundcard module, with COM set up on this thread. The import comes first: soundcard's first import sets up
+    COM on the importing thread itself and fails ("Error 0x100000001", S_FALSE) when that thread already has it."""
+    import soundcard
+    com_ready()
+    return soundcard
 
 
 class SpeakerCapture:
@@ -446,14 +458,13 @@ class SpeakerCapture:
     def stop(self):
         self.running.clear()
 
-    def device(self):
-        import soundcard
+    def device(self, soundcard):
         speaker = next((s for s in soundcard.all_speakers() if s.name == self.speaker), None) if self.speaker else None
         return speaker or soundcard.default_speaker()
 
     def loopback(self, soundcard):
         """The loopback of the chosen speakers: a capture device that carries what they play, never a microphone."""
-        speaker = self.device()
+        speaker = self.device(soundcard)
         devices = [d for d in soundcard.all_microphones(include_loopback=True) if getattr(d, "isloopback", False)]
         match = next((d for d in devices if d.name == speaker.name), None) or \
             next((d for d in devices if speaker.name in d.name), None)
@@ -463,9 +474,8 @@ class SpeakerCapture:
 
     def record(self):
         try:
-            com_ready()
             import warnings
-            import soundcard
+            soundcard = soundcard_ready()
             warnings.filterwarnings("ignore", category=getattr(soundcard, "SoundcardRuntimeWarning", RuntimeWarning))
             loopback = self.loopback(soundcard)
             with loopback.recorder(samplerate=RATE, channels=1, blocksize=BLOCK) as recorder:
@@ -480,11 +490,10 @@ class SpeakerCapture:
 
     def keep_alive(self):
         try:
-            com_ready()
             import numpy as np
-            import soundcard
+            soundcard = soundcard_ready()
             quiet = np.zeros((4800, 1), np.float32)  # 100 ms at 48 kHz.
-            with self.device().player(samplerate=48000, channels=1, blocksize=4800) as player:
+            with self.device(soundcard).player(samplerate=48000, channels=1, blocksize=4800) as player:
                 while self.running.is_set():
                     player.play(quiet)
         except Exception:
