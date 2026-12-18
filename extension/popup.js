@@ -153,10 +153,11 @@ $("popout").onclick = async () => {
   if (result?.error) setMsg(result.error, true);
 };
 
+// Transparency as the panel and the Windows app show it: 0 % is solid, 80 % the most see-through.
 function showOpacity(alpha) {
-  const percent = Math.round(alpha * 100);
+  const percent = Math.min(80, Math.max(0, Math.round((1 - alpha) * 100)));
   $("opacity").value = percent;
-  $("opv").textContent = percent + "%";
+  $("opv").textContent = percent + " %";
 }
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === "local" && changes.opacity) showOpacity(changes.opacity.newValue ?? 0.85);
@@ -164,8 +165,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
 
 $("opacity").oninput = (e) => {
   const v = +e.target.value;
-  $("opv").textContent = v + "%";
-  chrome.storage.local.set({ opacity: v / 100 });
+  $("opv").textContent = v + " %";
+  chrome.storage.local.set({ opacity: (100 - v) / 100 });
 };
 
 chrome.runtime.onMessage.addListener((msg) => {

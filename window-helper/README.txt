@@ -19,9 +19,10 @@ Python with venv and pip. Python 3.12 is a suitable choice.
    Chromium for your desktop account. The window and its Python environment
    live in your user application data, outside the unpacked extension.
 
-3. In the extension, choose a transparency below 100% and click
+3. In the extension, choose a transparency above 0 % and click
    "Open in own window". Place the window over another app to see through
-   it. Use the transparency slider in the extension to raise it again.
+   it. Set the transparency back to 0 % in the extension or the window
+   to make it solid again.
    On Linux, use a desktop with compositing enabled.
 
 If Qt reports that its "xcb" platform plugin could not load on Linux, the

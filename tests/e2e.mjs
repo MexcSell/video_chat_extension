@@ -310,7 +310,15 @@ async function main() {
   const savedText = readFileSync(await saved.path(), "utf8");
   assert.match(savedText, /^Case \d+ — \d{4}-\d{2}-\d{2}\n\nQ: What is the shop's address\?\nA: Reply to: What is the shop's address\?/);
   step("  " + saved.suggestedFilename() + ": " + JSON.stringify(savedText.slice(0, 60)) + "…");
+  step("Insert puts the box's text in as the latest answer; New starts a new conversation");
+  await panel.fill(".askf textarea", "Main Street 1");
+  await panel.click(".fb .ins");
+  await until(async () => (await rows()).some((row) => /shop's address/.test(row.question) && row.answer === "Main Street 1"), "the inserted answer");
+  assert.equal(await panel.inputValue(".askf textarea"), "", "the box empties once the answer is inserted");
   await clearCase();
+  await panel.click(".fb .new");
+  await panel.waitForFunction(() => document.querySelector("div").shadowRoot.querySelector(".msg").textContent === "A new conversation.");
+  step("  inserted, then a new conversation");
 
   // ---- 7. Real audio: needs a window ----
   if (headed) {
@@ -326,7 +334,7 @@ async function main() {
     const stopCapture = async () => {
       const pressed = Date.now();
       await popup.click("#start");
-      await panel.waitForSelector(".rec", { state: "hidden", timeout: 20000 });
+      await panel.waitForSelector(".bar .dot.live", { state: "hidden", timeout: 20000 });
       return ((Date.now() - pressed) / 1000).toFixed(1) + " s";
     };
     await popup.selectOption("#mode", "current");   // the operator build starts on Manual; answer as sentences finish
@@ -334,7 +342,7 @@ async function main() {
     {
       const began = Date.now();
       const message = await startCapture();
-      await panel.waitForSelector(".rec", { state: "visible" });        // The overlay says it is transcribing.
+      await panel.waitForSelector(".bar .dot.live", { state: "visible" });   // The bar says support is running.
       const partial = panel.waitForSelector(".row.partial", { timeout: 60000 }).then(() => true, () => false);
       const heard = await answered(/country/i);
       assert.match(heard.answer, /^Reply to: /);
@@ -405,17 +413,17 @@ async function main() {
     await stopCapture();
     await clearCase();
 
-    step("Method 2 with the server's own events: the question fills the panel, Generate Answer shows the answer");
+    step("Method 2 with the server's own events: what is said shows above the question, Generate Answer answers it");
     await popup.evaluate(() => chrome.storage.local.set({ method: 2 }));
     await startCapture();
     const inPanel = (fn) => panel.waitForFunction(fn, null, { timeout: 60000, polling: 50 });
     await inPanel(() => { const p = document.querySelector("div").shadowRoot.querySelector(".panel");
-      return p.classList.contains("method2") && !p.classList.contains("answering") && /american/i.test(p.querySelector(".qtext").textContent); });
+      return p.classList.contains("method2") && !p.querySelector(".said").hidden && /american/i.test(p.querySelector(".said").textContent); });
     await panel.click(".foot .gen");
     // The recording loops, so the other person "talks" again soon after: the answer must show before that.
     await inPanel(() => { const p = document.querySelector("div").shadowRoot.querySelector(".panel");
-      return p.classList.contains("answering") && /american/i.test(p.querySelector(".qtext").textContent) && p.querySelector(".abox").textContent.length > 5; });
-    step("  the answer showed large under its question");
+      return /american/i.test(p.querySelector(".qtext").textContent) && p.querySelector(".abox").textContent.length > 5; });
+    step("  the answer showed under its question");
     await stopCapture();
     await clearCase();
     await popup.evaluate(() => chrome.storage.local.set({ method: 1 }));
@@ -527,7 +535,7 @@ async function main() {
   await page.waitForFunction(() => window.asked.length === 1);
   assert.equal(await box.inputValue(), "");
   await page.locator('button[data-a="min"]').click();
-  assert.equal(await page.evaluate(() => p.el.getBoundingClientRect().height), 30, "minimized to the title bar");
+  assert.equal(await page.evaluate(() => p.el.getBoundingClientRect().height), 40, "minimized to the title bar");
   await page.locator('button[data-a="min"]').click();
   assert.equal(await page.evaluate(() => p.el.getBoundingClientRect().height), overlay.height);
   await page.close();

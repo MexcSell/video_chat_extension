@@ -92,6 +92,13 @@ class Settings(unittest.TestCase):
         again = qa_core.load_settings(path)
         self.assertEqual((again["theme"], again["opacity"]), ("light", qa_core.MIN_OPACITY))
 
+    def test_spacing_is_kept_in_range(self):
+        path = Path(tempfile.mkdtemp()) / "qa.json"
+        self.assertEqual(qa_core.load_settings(path)["spacing"], 12)
+        for saved, loaded in ((20, 20), (500, qa_core.SPACING[1]), (-3, qa_core.SPACING[0]), ("wide", 12)):
+            path.write_text(json.dumps({"spacing": saved}), "utf-8")
+            self.assertEqual(qa_core.load_settings(path)["spacing"], loaded)
+
     def test_level_is_only_shown(self):
         self.assertEqual(qa_core.level(np.zeros(1600, "<i2").tobytes()), 0.0)
         self.assertGreater(qa_core.level((np.ones(1600) * 8000).astype("<i2").tobytes()), 0.5)

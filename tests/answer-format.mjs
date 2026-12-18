@@ -63,7 +63,29 @@ try {
   assert.equal(await page.locator(".history-toggle").isVisible(), true);
   await page.setViewportSize({width: 1200, height: 720});
   assert.equal(await page.locator(".scroll").isVisible(), true);
-  console.log("Passed desktop/mobile, streaming, restored answers, history, literal HTML, code block and hidden conversation checks.");
+
+  // The face of the Windows program: what is being said above the question, Spacing, scroll bars that show, and only
+  // the buttons the page can do.
+  await send({type: "state", items: [old, {id: 2, question: "Retry?", answer: "Yes.", done: true}], partial: "and what"});
+  assert.equal(await page.locator(".said").innerText(), "and what");
+  assert.equal(await page.locator(".qtext").innerText(), "Retry?");
+  assert.equal(await answer.innerText(), "Yes.");
+  const gap = () => page.locator(".row").first().evaluate(r => getComputedStyle(r).marginBottom);
+  assert.equal(await gap(), "12px");
+  await page.locator(".space input").fill("30");
+  assert.equal(await gap(), "30px");
+  assert.equal(await page.locator(".space output").innerText(), "30 px");
+  assert.equal(await page.locator(".qtext").evaluate(e => getComputedStyle(e).marginBottom), "30px");
+  for (const box of [".abox", ".scroll"])
+    assert.equal(await page.locator(box).evaluate(e => getComputedStyle(e).overflowY), "scroll", box + " shows its scroll bar");
+  assert.equal(await page.locator(".fb .ask").isVisible(), false, "no onAsk: no Ask");
+  assert.equal(await page.locator(".fb .save").isVisible(), true);
+  await page.getByRole("button", {name: old.question}).click();
+  assert.equal(await page.locator(".head .label").innerText(), "Earlier question");
+  assert.equal(await page.locator(".said").isVisible(), false);
+  await page.getByRole("button", {name: "Back to the latest"}).click();
+  assert.equal(await page.locator(".qtext").innerText(), "Retry?");
+  console.log("Passed desktop/mobile, streaming, restored answers, history, literal HTML, code block, hidden conversation, spacing and scroll bar checks.");
 } finally {
   await browser.close();
 }

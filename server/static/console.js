@@ -1,9 +1,38 @@
 const $ = id => document.getElementById(id);
 let me, ws, signup = false, pinned = false, selected = null, latest = null;
 let viewVersion = 0, eventsDuringLoad = null, listVersion = 0;
+// Questions & answers, as in the Windows program and the extension. Its buttons act on the case on screen, and on
+// the account being viewed with View as. This browser keeps its look (theme, text size, spacing, conversation).
+const stored = key => { try { return localStorage.getItem(key); } catch { return null; } };
 const panel = VCPanel.create({
-  root: $("panel").attachShadow({mode: "open"}), mode: "embedded", reader: true, opacity: 1,
+  root: $("panel").attachShadow({mode: "open"}), mode: "embedded", theme: stored("vca.theme") || "dark",
+  method: +stored("vca.method") || 2, spacing: stored("vca.spacing"), hideConversation: stored("vca.hideConversation") === "1",
+  textSize: (() => { try { return JSON.parse(stored("vca.textSize") || "null"); } catch { return null; } })(),
+  onChange: p => {
+    try {
+      if (p.theme) localStorage.setItem("vca.theme", p.theme);
+      if (p.method) localStorage.setItem("vca.method", p.method);
+      if (p.textSize) localStorage.setItem("vca.textSize", JSON.stringify(p.textSize));
+      if (p.spacing != null) localStorage.setItem("vca.spacing", p.spacing);
+      if (p.hideConversation != null) localStorage.setItem("vca.hideConversation", p.hideConversation ? "1" : "0");
+    } catch {}
+  },
+  onAsk: (text, case_id) => api("/api/ask", "POST", {text, case_id}),
+  onInsert: (text, case_id) => api("/api/insert", "POST", {text, case_id}),
   onGenerate: case_id => api("/api/generate", "POST", {case_id}),
+  // Typing: the browser extension signed in to this account types the box's text, like a person, into the text
+  // box last used on a page in its browser. The end of the run comes back as a typing_done event.
+  onType: async text => {
+    if (text == null) return api("/api/type", "POST", {stop: true});
+    const {run} = await api("/api/type", "POST", {text});
+    return {started: true, run};
+  },
+  onNew: async () => {
+    const result = await api("/api/cases", "POST");
+    if (result.case_id != null) { latest = result.case_id; await selectCase(result.case_id); }
+    return result;
+  },
+  onClear: case_id => api("/api/cases/" + case_id, "DELETE"),
 });
 
 function message(id, text = "", error = false) {
@@ -294,7 +323,6 @@ async function refreshCases() {
     fmt.format(new Date(c.created * 1000)) + " · " + (c.title || "Video chat") + (c.id === recording ? " · Listening" : ""), c.id)));
   if (!cases.length) $("cases").add(new Option("No cases yet", ""));
   $("cases").value = selected ?? "";
-  $("deleteCase").disabled = selected == null || recording === selected;
 }
 
 async function selectCase(id) {
@@ -310,22 +338,12 @@ async function selectCase(id) {
   await refreshCases();
 }
 $("cases").onchange = () => selectCase(Number($("cases").value)).catch(err => message("qaMsg", err.message, true));
-action("deleteCase", "qaMsg", async () => {
-  if (selected != null && confirm("Delete this case and its Q&A history?")) {
-    await api("/api/cases/" + selected, "DELETE");
-  }
-});
 // The Q&A window opens in this browser, on the computer showing the website, not on the one with the extension.
 $("open").onclick = () => {
   message("qaMsg");
   if (!window.open("/panel", "vc-qa", "popup=yes,width=900,height=440"))
     message("qaMsg", "The browser blocked the window. Allow pop-ups for this site.", true);
 };
-action("newCase", "qaMsg", async () => {
-  const {case_id} = await api("/api/cases", "POST");
-  if (case_id != null) { latest = case_id; await selectCase(case_id); }
-  $("ask").focus();
-});
 
 // ---- Pages ----
 // Administrators move between three pages with the tabs in the top bar: Home (Questions & answers, Learning),
@@ -507,103 +525,13 @@ $("learnForm").onsubmit = async e => {
   } catch (err) { message("learnMsg", err.message, true); }
   finally { $("learn").disabled = false; }
 };
-// The question box holds several lines (pasted code keeps its lines) and grows with them. Enter asks;
-// Shift+Enter is a new line.
-function growAsk() {
-  const box = $("ask");
-  box.style.height = "auto";
-  box.style.height = box.scrollHeight + 2 + "px";
-  box.style.overflowY = box.scrollHeight + 2 > box.clientHeight + 4 ? "auto" : "hidden";
-}
-function clearAsk() { $("ask").value = ""; growAsk(); }
-$("ask").addEventListener("input", growAsk);
-$("ask").addEventListener("keydown", e => {
-  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); $("askForm").requestSubmit(); }
-});
-$("askForm").onsubmit = async e => {
-  e.preventDefault();
-  const input = $("ask");
-  try { await api("/api/ask", "POST", {text: input.value, case_id: selected}); clearAsk(); message("qaMsg"); }
-  catch (err) { message("qaMsg", err.message, true); }
-};
-
-// Insert: the question box's text becomes the answer of the latest question, in place of the model's
-// answer. The service shows program code as code.
-$("insertAnswer").addEventListener("mousedown", e => e.preventDefault());   // The question box keeps the focus.
-$("insertAnswer").onclick = async () => {
-  const text = $("ask").value;
-  if (!text.trim()) { message("qaMsg", "Type the answer to insert first.", true); $("ask").focus(); return; }
-  $("insertAnswer").disabled = true;
-  try { await api("/api/insert", "POST", {text, case_id: selected}); clearAsk(); message("qaMsg", "Inserted as the answer."); }
-  catch (err) { message("qaMsg", err.message, true); }
-  finally { $("insertAnswer").disabled = false; }
-};
-
-// Hide conversation: the list of earlier questions and answers beside the answer is put away. This browser
-// remembers the choice.
-function showConversation(hidden) {
-  panel.setHistoryHidden(hidden);
-  $("hideConversation").textContent = hidden ? "Show conversation" : "Hide conversation";
-  $("hideConversation").setAttribute("aria-pressed", String(hidden));
-  $("hideConversation").title = hidden ? "Show the list of earlier questions and answers beside the answer"
-    : "Hide the list of earlier questions and answers beside the answer";
-}
-try { showConversation(localStorage.getItem("vca.hideConversation") === "1"); } catch { showConversation(false); }
-$("hideConversation").onclick = () => {
-  const hidden = $("hideConversation").getAttribute("aria-pressed") !== "true";
-  try { localStorage.setItem("vca.hideConversation", hidden ? "1" : "0"); } catch {}
-  showConversation(hidden);
-};
-
-// Typing (F8): the browser extension signed in to this account types the question box's text, like a
-// person, into the text box last used on a page in its browser. F8 again or Esc stops it. The end of the
-// run comes back as a typing_done event.
-let typingRun = null, typingBusy = false, typingTimer = null;
-const typingEnded = new Map();   // run -> result, for an end that arrives before /api/type has answered.
-function showTyping(run) {
-  typingRun = run;
-  clearTimeout(typingTimer);
-  $("typeAsk").classList.toggle("on", !!run);
-  $("typeAsk").firstChild.textContent = run ? "Stop typing" : "Typing";
-}
-function typingDone(run, result = {}) {
-  if (run !== typingRun) {
-    typingEnded.set(run, result);
-    if (typingEnded.size > 20) typingEnded.delete(typingEnded.keys().next().value);
-    return;
-  }
-  showTyping(null);
-  if (result.error) message("qaMsg", result.error, true);
-  else if (result.ok) { clearAsk(); message("qaMsg", "Typed."); }
-  else if (result.stopped) message("qaMsg", "Typing stopped" + (result.left ? ", " + result.left + " characters left. Press Typing again to go on." : "."));
-  else message("qaMsg");
-}
-async function typeAsk() {
-  if (typingBusy) return;
-  if (typingRun) {   // Pressed again while typing: stop.
-    const run = typingRun;
-    await api("/api/type", "POST", {stop: true}).catch(err => message("qaMsg", err.message, true));
-    if (typingRun === run) typingTimer = setTimeout(() => showTyping(null), 3000);   // In case the end never comes back.
-    return;
-  }
-  const text = $("ask").value.trim();
-  if (!text) { message("qaMsg", "Type a question first.", true); $("ask").focus(); return; }
-  typingBusy = true; message("qaMsg");
-  try {
-    const {run} = await api("/api/type", "POST", {text});
-    showTyping(run);
-    message("qaMsg", "Typing in the browser with the extension…");
-    if (typingEnded.has(run)) { const result = typingEnded.get(run); typingEnded.delete(run); typingDone(run, result); }
-  } catch (err) { message("qaMsg", err.message, true); }
-  finally { typingBusy = false; }
-}
-$("typeAsk").addEventListener("mousedown", e => e.preventDefault());   // The question box keeps the focus.
-$("typeAsk").onclick = typeAsk;
+// F8 is Typing and F9 Generate Answer on this page too; Esc stops a run of Typing.
 document.addEventListener("keydown", e => {
   if (e.repeat || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey || !me) return;
-  if (e.key === "F8") { e.preventDefault(); typeAsk(); }
-  else if (e.key === "Escape" && typingRun) typeAsk();
-});
+  if (e.key === "F8") { e.preventDefault(); panel.typeNow(); }
+  else if (e.key === "F9") { e.preventDefault(); panel.generate(); }
+  else if (e.key === "Escape") panel.stopTyping();
+}, true);   // Capture: the question box keeps its keys from the page, and F8 is pressed there most of all.
 
 // How many sentences an answer has: the account's own setting, the same in the extension and the Q&A window.
 $("sentences").onchange = async () => {
@@ -646,7 +574,7 @@ async function eventUpdate(ev) {
     }
     await refreshCases();
   } else if (ev.type === "typing_done") {
-    typingDone(ev.run, ev.result);
+    panel.handle(ev);
   } else if (ev.type === "knowledge") {
     await refreshLessons();
   } else if (ev.type === "case_deleted") {

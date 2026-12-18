@@ -30,11 +30,12 @@ SETTINGS_FILE = "qa_settings.json"  # Its own file: the translator's settings.js
 DEFAULTS = {
     "server": "", "username": "", "token": "",   # The password is never saved, only the session it starts.
     "opacity": 0.9,            # The Questions & answers window: 1 is solid, 0.2 the most transparent.
-    "theme": "dark", "text_size": 15, "topmost": True, "hide_conversation": False,
+    "theme": "dark", "text_size": 15, "spacing": 12, "topmost": True, "hide_conversation": False,
     "speaker": "",             # The speakers whose sound is the call. Empty: the default speakers.
     "typing_hotkey": "ctrl+f8", "generate_hotkey": "ctrl+f9",
     "geometry": "",
 }
+SPACING = (0, 40)  # Spacing between the question, its answer and the conversation's entries, in pixels.
 MIN_OPACITY = 0.2  # The window never goes fully transparent: it could not be found to make it solid again.
 
 
@@ -48,6 +49,7 @@ def load_settings(path=None):
     except (OSError, ValueError, AttributeError):
         pass
     settings["opacity"] = min(1.0, max(MIN_OPACITY, float(settings["opacity"])))
+    settings["spacing"] = min(SPACING[1], max(SPACING[0], settings["spacing"]))
     if not settings["server"]:  # The console's Windows download names the service device it came from.
         try:
             settings["server"] = json.loads((HERE / "config.json").read_text("utf-8")).get("serverUrl", "")

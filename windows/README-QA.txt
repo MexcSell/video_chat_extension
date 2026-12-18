@@ -68,12 +68,19 @@ The window
 - Transparency, under the title bar: drag it while the meeting runs.
   0 % is solid. At 80 % the meeting shows through the text. If the window
   gets hard to find, choose Make the window solid in the tray menu.
-- Text size and Always on top are next to it. Settings has the theme (dark
+- Text size, Spacing and Always on top are next to it. Spacing is the
+  room between what is being said, the question and its answer, and
+  between the questions and answers of the conversation. Settings has
+  the theme (dark
   or light), the account's Answer generation and Answer length, the call
   audio and the keys. Answer generation and Answer length are the same
   settings as in the extension and the console.
 - The question being said appears in grey, the latest question under it,
-  and its answer below. Code in an answer shows as code.
+  and its answer below. Code in an answer shows as code. The answer and
+  the conversation always show a scroll bar; a long question shows one
+  too.
+- The extension's overlay and windows, the website's Home page and its
+  Open window look and work like this window.
 - Conversation, on the right, lists every question and answer of the case.
   Click a question to read it again; Back to the latest returns. Hide
   conversation gives the answer the whole width.

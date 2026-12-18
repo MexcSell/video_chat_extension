@@ -20,10 +20,10 @@ import time
 import tkinter as tk
 import tkinter.font as tkfont
 import traceback
-from tkinter import filedialog, messagebox
+from tkinter import filedialog, messagebox, ttk
 
 import qa_core as core
-from qa_core import MAX_SENTENCES, MIN_OPACITY, MODES
+from qa_core import MAX_SENTENCES, MIN_OPACITY, MODES, SPACING
 from voice_core import APP_DIR, ServiceClient, ServiceError, typing_delays
 from win_input import INPUT, INPUT_KEYBOARD, IS_WINDOWS, KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, \
     MOD_SHIFT, Typer, TypingError, _INPUTUNION
@@ -52,10 +52,12 @@ ESCAPE = (0, 0x1B)
 THEMES = {
     "dark": {"bg": "#1b222b", "rail": "#151c23", "ink": "#edf1f3", "muted": "#9fb0c0", "accent": "#b2e887",
              "question": "#8cc9c1", "code": "#273140", "edge": "#33404c", "err": "#ff8c8c", "entry": "#10151b",
-             "button": "#2a3542", "active": "#3a4a5c", "on": "#3b6fb6", "live": "#e05d50", "ok": "#4caf7d"},
+             "button": "#2a3542", "active": "#3a4a5c", "on": "#3b6fb6", "live": "#e05d50", "ok": "#4caf7d",
+             "thumb": "#5d6e80"},
     "light": {"bg": "#f8faf8", "rail": "#eef3f1", "ink": "#172821", "muted": "#52645d", "accent": "#276739",
               "question": "#247166", "code": "#e4ebe6", "edge": "#ccd8d1", "err": "#ac3c32", "entry": "#ffffff",
-              "button": "#e2ede7", "active": "#cfe0d6", "on": "#2f6fde", "live": "#c23b30", "ok": "#206349"},
+              "button": "#e2ede7", "active": "#cfe0d6", "on": "#2f6fde", "live": "#c23b30", "ok": "#206349",
+              "thumb": "#98aca1"},
 }
 FONT = "Segoe UI" if IS_WINDOWS else "DejaVu Sans"
 MONO = "Consolas" if IS_WINDOWS else "DejaVu Sans Mono"
@@ -325,6 +327,7 @@ class App:
                       "small_bold": tkfont.Font(family=FONT, size=max(8, size - 3), weight="bold"),
                       "small_mono": tkfont.Font(family=MONO, size=max(7, size - 5))}
         self.themed = []  # (widget, {option: theme key})
+        self.scroll_styles = {}  # ttk style name -> the theme key of its trough
 
         def themed(widget, **roles):
             self.themed.append((widget, roles))
@@ -374,6 +377,12 @@ class App:
         size.pack(side="left")
         self.size_label = themed(tk.Label(look, text="", width=6, anchor="w", font=self.fonts["ui"]), bg="rail", fg="ink")
         self.size_label.pack(side="left", padx=(4, 12))
+        # The space between what is being said, the question and its answer, and between the conversation's entries.
+        themed(tk.Label(look, text="Spacing", font=self.fonts["ui"]), bg="rail", fg="muted").pack(side="left", padx=(0, 6))
+        spacing = slider(look, SPACING[0], SPACING[1], self.set_spacing, 100)
+        spacing.pack(side="left")
+        self.spacing_label = themed(tk.Label(look, text="", width=6, anchor="w", font=self.fonts["ui"]), bg="rail", fg="ink")
+        self.spacing_label.pack(side="left", padx=(4, 12))
         self.top_var = tk.BooleanVar(value=self.settings["topmost"])
         themed(tk.Checkbutton(look, text="Always on top", variable=self.top_var, command=self.set_topmost,
                               font=self.fonts["ui"], bd=0, highlightthickness=0),
@@ -381,6 +390,7 @@ class App:
         self.alpha.set(round((1 - self.settings["opacity"]) * 100))
         size.set(self.settings["text_size"])
         self.size_label.configure(text=f"{self.settings['text_size']} pt")
+        spacing.set(self.settings["spacing"])
 
         # Settings: the account's answer settings, and how this window looks.
         self.more = themed(tk.Frame(r, padx=8, pady=4), bg="rail")
@@ -426,18 +436,28 @@ class App:
         self.latest_button = button(self.head, "Back to the latest", self.show_latest)
         self.said = self.text_box(self.main, height=2, roles={"bg": "bg", "fg": "muted"})
         self.said.configure(font=self.fonts["em"], padx=14)
-        self.question = self.text_box(self.main, height=2, roles={"bg": "bg", "fg": "question"})
+        self.said.bind("<Configure>", lambda _: self.fit_said())  # Its lines are counted once it has its width.
+        # The question, the answer and the conversation each show their scroll bar. The question's shows when it is
+        # longer than its four lines.
+        self.question_frame = themed(tk.Frame(self.main), bg="bg")
+        self.question = self.text_box(self.question_frame, height=2, roles={"bg": "bg", "fg": "question"})
         self.question.configure(font=self.fonts["question"], padx=14)
-        self.answer = self.text_box(self.main, height=8, roles={"bg": "bg", "fg": "ink"})
-        self.answer.configure(padx=14, pady=8)
-        self.question.pack(fill="x")
-        self.answer.pack(fill="both", expand=True)  # Packed last: when the window is short, the answer scrolls.
+        self.scroll_bar(self.question, "bg", hide=True)
+        self.question.pack(side="left", fill="x", expand=True)
+        self.answer_frame = themed(tk.Frame(self.main), bg="bg")
+        self.answer = self.text_box(self.answer_frame, height=8, roles={"bg": "bg", "fg": "ink"})
+        self.answer.configure(padx=14, pady=2)
+        self.scroll_bar(self.answer, "bg").pack(side="right", fill="y")
+        self.answer.pack(side="left", fill="both", expand=True)
+        self.question_frame.pack(fill="x")
+        self.answer_frame.pack(fill="both", expand=True)  # Packed last: when the window is short, the answer scrolls.
         self.rail = themed(tk.Frame(self.body), bg="rail")
         themed(tk.Label(self.rail, text="Conversation", font=self.fonts["bold"], anchor="w", padx=10, pady=6),
                bg="rail", fg="muted").pack(fill="x")
         self.history = self.text_box(self.rail, height=10, roles={"bg": "rail", "fg": "ink"})
         self.history.configure(padx=10, font=self.fonts["small"])
-        self.history.pack(fill="both", expand=True)
+        self.scroll_bar(self.history, "rail").pack(side="right", fill="y")
+        self.history.pack(side="left", fill="both", expand=True)
         self.body.add(self.main, stretch="always", minsize=300)
         self.body.add(self.rail, width=260, minsize=160)
 
@@ -493,6 +513,33 @@ class App:
         self.history.tag_bind("q", "<Enter>", lambda _: self.history.configure(cursor="hand2"))
         self.history.tag_bind("q", "<Leave>", lambda _: self.history.configure(cursor=""))
 
+    def scroll_bar(self, box, trough, hide=False):
+        """A scroll bar for box, on its right, in the theme's colours. hide: shown only while box has more than it shows.
+        Its parts come from Tk's own "clam" theme: Windows draws a classic scroll bar itself, in its own colours."""
+        style = ttk.Style(self.root)
+        name = f"QA{trough}.Vertical.TScrollbar"
+        if name not in self.scroll_styles:
+            if not self.scroll_styles:
+                for part in ("trough", "thumb"):
+                    style.element_create(f"QA.Vertical.Scrollbar.{part}", "from", "clam", f"Vertical.Scrollbar.{part}")
+            style.layout(name, [("QA.Vertical.Scrollbar.trough", {"sticky": "ns", "children": [
+                ("QA.Vertical.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})]})])
+            self.scroll_styles[name] = trough
+        bar = ttk.Scrollbar(box.master, orient="vertical", command=box.yview, style=name)
+        if not hide:
+            box.configure(yscrollcommand=bar.set)
+            return bar
+
+        def scrolled(first, last):
+            bar.set(first, last)
+            needed = float(first) > 0 or float(last) < 1
+            if needed and not bar.winfo_ismapped():
+                bar.pack(side="right", fill="y", before=box)
+            elif not needed and bar.winfo_ismapped():
+                bar.pack_forget()
+        box.configure(yscrollcommand=scrolled)
+        return bar
+
     def text_box(self, parent, height, roles):
         box = tk.Text(parent, height=height, wrap="word", relief="flat", bd=0, highlightthickness=0,
                       font=self.fonts["text"], cursor="arrow", spacing1=1, spacing3=1)
@@ -508,6 +555,12 @@ class App:
             except tk.TclError:
                 pass
         self.root.configure(bg=t["rail"])
+        style = ttk.Style(self.root)
+        for name, trough in self.scroll_styles.items():
+            style.configure(name, troughcolor=t[trough], background=t["thumb"], bordercolor=t[trough],
+                            lightcolor=t["thumb"], darkcolor=t["thumb"], gripcount=0, arrowsize=12, width=12)
+            style.map(name, background=[("active", t["muted"]), ("pressed", t["muted"])],
+                      lightcolor=[("active", t["muted"])], darkcolor=[("active", t["muted"])])
         for box in (self.answer, self.history, self.question, self.said):
             box.tag_configure("strong", font=self.fonts["strong"] if box is self.answer else self.fonts["small_bold"],
                               foreground=t["accent"])
@@ -526,6 +579,7 @@ class App:
             box.tag_configure("picked", background=t["code"])
             box.tag_configure("muted", foreground=t["muted"])
             box.tag_raise("sel")
+        self.apply_spacing()
         self.history_button.configure(text="Show conversation" if self.settings["hide_conversation"] else "Hide conversation")
         self.dirty.add("all")
 
@@ -625,6 +679,28 @@ class App:
                             ("small_bold", -3), ("small_mono", -5)):
             self.fonts[name].configure(size=max(7, size + delta))
         self.save()
+
+    def set_spacing(self, value):
+        spacing = int(float(value))
+        self.spacing_label.configure(text=f"{spacing} px")
+        if spacing == self.settings["spacing"]:
+            return self.apply_spacing()
+        self.settings["spacing"] = spacing
+        self.apply_spacing()
+        if getattr(self, "_spacing_timer", None):
+            self.root.after_cancel(self._spacing_timer)
+        self._spacing_timer = self.root.after(600, self.save)
+
+    def apply_spacing(self):
+        """Spacing, in pixels: below what is being said (half), below the question, above each question of the
+        conversation, and between each of those questions and its answer (half)."""
+        if not hasattr(self, "history"):
+            return
+        spacing = self.settings["spacing"]
+        if self.said.winfo_manager():
+            self.said.pack_configure(pady=(0, spacing // 2))
+        self.question_frame.pack_configure(pady=(0, spacing))
+        self.history.tag_configure("q", spacing1=spacing, spacing3=spacing // 2)
 
     def set_theme(self, value):
         self.settings["theme"] = value
@@ -815,7 +891,8 @@ class App:
         if said and not self.reviewed:
             self.fill(self.said, [(said, None)])
             if not self.said.winfo_ismapped():
-                self.said.pack(fill="x", after=self.head)
+                self.said.pack(fill="x", after=self.head, pady=(0, self.settings["spacing"] // 2))
+            self.fit_said()
         else:
             self.said.pack_forget()
         if not item:
@@ -826,6 +903,12 @@ class App:
         lines = max(1, min(4, display_lines(self.question)))
         self.question.configure(height=lines)
         self.render_answer(self.answer, item)
+
+    def fit_said(self):
+        """What is being said: one line, or two when it wraps, with its newest words in view."""
+        if self.said.winfo_width() > 1:
+            self.said.configure(height=max(1, min(2, display_lines(self.said))))
+        self.said.see("end")
 
     def fill(self, box, spans):
         box.configure(state="normal")
@@ -883,14 +966,12 @@ class App:
         for item in self.conv.items:
             picked = ("picked",) if item["id"] == self.reviewed else ()
             box.insert("end", item["question"] + "\n", ("q", f"q{item['id']}") + picked)
-            box.insert("end", "\n", ("gap",))
             if item["answer"]:
                 self.answer_into(box, item["answer"], ("a",))
             if item["error"]:
                 box.insert("end", item["error"] + "\n", ("a", "err"))
             elif not item["done"]:
                 box.insert("end", "…\n", ("a", "muted"))
-            box.insert("end", "\n", ("gap",))
         box.configure(state="disabled")
         if at_bottom:
             box.see("end")

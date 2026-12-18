@@ -525,6 +525,8 @@ async function command(msg) {
       return api("/api/generate", "POST", {case_id});
     }
     case "ask": return api("/api/ask", "POST", {text: msg.text, ...(msg.case_id != null && {case_id: msg.case_id})});
+    case "insert": return api("/api/insert", "POST", {text: msg.text, ...(msg.case_id != null && {case_id: msg.case_id})});
+    case "new": return api("/api/cases", "POST", {});
     case "sentences": return api("/api/sentences", "PUT", {sentences: msg.sentences});
     case "mode":
       await api("/api/mode", "PUT", {mode: msg.mode});
